@@ -2654,6 +2654,35 @@ class TestQuestionConfigAPI:
         assert response.status_code == 201
         assert response.json()["is_active"] is False
 
+    def test_create_question_defaults_is_to_user_false(self, client: TestClient, auth_token: str):
+        """Test question config defaults to a user-to-agent question."""
+        response = client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-default-direction",
+                "question": "Does this default to the user asking?",
+            },
+        )
+
+        assert response.status_code == 201
+        assert response.json()["is_to_user"] is False
+
+    def test_create_question_is_to_user_true(self, client: TestClient, auth_token: str):
+        """Test creating a question asked to the user."""
+        response = client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-to-user",
+                "question": "What should the user answer?",
+                "is_to_user": True,
+            },
+        )
+
+        assert response.status_code == 201
+        assert response.json()["is_to_user"] is True
+
     def test_list_questions(self, client: TestClient, auth_token: str):
         """Test listing question configs."""
         for i in range(3):
@@ -2792,6 +2821,124 @@ class TestQuestionConfigAPI:
         }
         assert all(result["is_active"] is False for result in data["results"])
 
+    def test_list_questions_filters_is_to_user_true(self, client: TestClient, auth_token: str):
+        """Test listing question configs asked to the user."""
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-to-user",
+                "question": "Asked to the user?",
+                "is_to_user": True,
+                "is_active": True,
+            },
+        )
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-to-agent-active",
+                "question": "Asked to the agent and active?",
+                "is_to_user": False,
+                "is_active": True,
+            },
+        )
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-to-agent",
+                "question": "Asked to the agent?",
+            },
+        )
+
+        response = client.get(
+            "/configs/questions/?is_to_user=true",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert data["results"][0]["id"] == "question-api-to-user"
+        assert data["results"][0]["is_to_user"] is True
+
+        combined = client.get(
+            "/configs/questions/?is_to_user=false&is_active=true",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+        assert combined.status_code == 200
+        combined_data = combined.json()
+        assert combined_data["total"] == 1
+        assert combined_data["results"][0]["id"] == "question-api-to-agent-active"
+
+    def test_list_questions_filters_is_to_user_false(self, client: TestClient, auth_token: str):
+        """Test listing question configs asked to the agent."""
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-direction-user",
+                "question": "Asked to the user?",
+                "is_to_user": True,
+            },
+        )
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-direction-agent",
+                "question": "Asked to the agent?",
+                "is_to_user": False,
+            },
+        )
+
+        response = client.get(
+            "/configs/questions/?is_to_user=false",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert data["results"][0]["id"] == "question-api-direction-agent"
+        assert data["results"][0]["is_to_user"] is False
+
+    def test_list_questions_without_is_to_user_returns_both(
+        self, client: TestClient, auth_token: str
+    ):
+        """Test listing question configs returns both directions when unfiltered."""
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-both-user",
+                "question": "Asked to the user?",
+                "is_to_user": True,
+            },
+        )
+        client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-api-both-agent",
+                "question": "Asked to the agent?",
+            },
+        )
+
+        response = client.get(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 2
+        assert {result["id"] for result in data["results"]} == {
+            "question-api-both-user",
+            "question-api-both-agent",
+        }
+
     def test_list_questions_is_global(self, client: TestClient, auth_token: str, admin_token: str):
         """Test listing questions filtered by is_global."""
         client.post(
@@ -2920,6 +3067,82 @@ class TestQuestionConfigAPI:
         assert data["question"] == "Updated partial question?"
         assert data["answer"] == "Original partial answer."
         assert data["is_active"] is True
+
+    def test_update_question_is_to_user(self, client: TestClient, auth_token: str):
+        """Test PATCH sets is_to_user to true and then false."""
+        create_response = client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-patch-direction",
+                "question": "Who is this asked of?",
+            },
+        )
+        assert create_response.status_code == 201
+        config_uuid = create_response.json()["uuid"]
+
+        to_user = client.patch(
+            f"/configs/questions/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"is_to_user": True},
+        )
+        assert to_user.status_code == 200
+        assert to_user.json()["is_to_user"] is True
+
+        to_agent = client.patch(
+            f"/configs/questions/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"is_to_user": False},
+        )
+        assert to_agent.status_code == 200
+        assert to_agent.json()["is_to_user"] is False
+
+    def test_update_question_omits_is_to_user(self, client: TestClient, auth_token: str):
+        """Test PATCH that omits is_to_user leaves the stored value."""
+        create_response = client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-patch-omit-direction",
+                "question": "Asked to the user?",
+                "is_to_user": True,
+            },
+        )
+        assert create_response.status_code == 201
+        config_uuid = create_response.json()["uuid"]
+
+        response = client.patch(
+            f"/configs/questions/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"question": "Still asked to the user?"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["question"] == "Still asked to the user?"
+        assert data["is_to_user"] is True
+
+    def test_update_question_rejects_null_is_to_user(self, client: TestClient, auth_token: str):
+        """Test PATCH null is_to_user is rejected."""
+        create_response = client.post(
+            "/configs/questions/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "question-patch-null-direction",
+                "question": "Asked to the user?",
+                "is_to_user": True,
+            },
+        )
+        assert create_response.status_code == 201
+        config_uuid = create_response.json()["uuid"]
+
+        response = client.patch(
+            f"/configs/questions/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"is_to_user": None},
+        )
+
+        assert response.status_code == 422
 
     def test_update_question_clears_answer(self, client: TestClient, auth_token: str):
         """Test PATCH with explicit null clears nullable question answer."""
@@ -3133,6 +3356,7 @@ class TestQuestionConfigAPI:
                 "question",
                 "answer",
                 "is_active",
+                "is_to_user",
                 "user_uuid",
                 "updated_at",
                 "updated_user_uuid",
@@ -3143,6 +3367,7 @@ class TestQuestionConfigAPI:
         assert isinstance(data["question"], str)
         assert data["answer"] is None or isinstance(data["answer"], str)
         assert isinstance(data["is_active"], bool)
+        assert isinstance(data["is_to_user"], bool)
         assert data["user_uuid"] is None or isinstance(data["user_uuid"], str)
 
 

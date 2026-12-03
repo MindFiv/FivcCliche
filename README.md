@@ -66,13 +66,21 @@ or delete.
 - `/configs/tools/` - tool configs, including MCP/function transports
 - `/configs/skills/` - reusable skill configs and resources
 - `/configs/questions/` - reusable user question configs with `id`, `question`, optional
-  `answer`, `is_active`, `user_uuid`, `updated_at`, and `updated_user_uuid` fields; list with
-  `?is_active=true` or `?is_active=false` to filter by active state
+  `answer`, `is_active`, `is_to_user`, `user_uuid`, `updated_at`, and `updated_user_uuid`
+  fields. `is_to_user` defaults to `false` (the user asks the agent); `true` means the
+  agent asks the user. List with `?is_active=true` or `?is_active=false` to filter by
+  active state, and `?is_to_user=true` or `?is_to_user=false` to filter by direction
 
 `python -m fivccliche.cli migrate` creates missing tables but does not alter existing
 tables. Existing databases created before `user_llm.enable_thinking` was added need a
 manual nullable boolean column on `user_llm` or a table rebuild. Existing databases
-created before `chat.updated_at` was added need:
+created before `user_question.is_to_user` was added need:
+
+```sql
+ALTER TABLE user_question ADD COLUMN is_to_user BOOLEAN NOT NULL DEFAULT FALSE;
+```
+
+Existing databases created before `chat.updated_at` was added need:
 
 ```sql
 ALTER TABLE chat ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();

@@ -74,6 +74,7 @@ async def _create_question_async(
         question=config_create.question,
         answer=config_create.answer,
         is_active=config_create.is_active if hasattr(config_create, "is_active") else False,
+        is_to_user=config_create.is_to_user,
         updated_at=datetime.now(timezone.utc),
         updated_user_uuid=updated_user_uuid,
     )
@@ -96,6 +97,8 @@ async def _update_question_async(
         config.answer = config_update.answer
     if "is_active" in fields_set and config_update.is_active is not None:
         config.is_active = config_update.is_active
+    if "is_to_user" in fields_set and config_update.is_to_user is not None:
+        config.is_to_user = config_update.is_to_user
     config.updated_at = datetime.now(timezone.utc)
     config.updated_user_uuid = updated_user_uuid
     session.add(config)
@@ -2094,6 +2097,29 @@ class TestQuestionConfigMethods:
 
         assert config.is_active is False
 
+    async def test_create_question_default_is_to_user_false(self, session: AsyncSession):
+        """Test that omitted is_to_user is stored as false."""
+        config_create = schemas.UserQuestionSchema(
+            id="question-default-direction",
+            question="Does this default to the user asking?",
+        )
+
+        config = await _create_question_async(session, "user123", config_create)
+
+        assert config.is_to_user is False
+
+    async def test_create_question_is_to_user_true(self, session: AsyncSession):
+        """Test creating a question asked to the user."""
+        config_create = schemas.UserQuestionSchema(
+            id="question-to-user",
+            question="What should the user answer?",
+            is_to_user=True,
+        )
+
+        config = await _create_question_async(session, "user123", config_create)
+
+        assert config.is_to_user is True
+
     async def test_get_question_by_uuid(self, session: AsyncSession):
         """Test getting a question config by UUID."""
         config_create = schemas.UserQuestionSchema(
@@ -2365,6 +2391,53 @@ class TestQuestionConfigMethods:
         assert updated.answer == "Original answer."
         assert updated.is_active is True
 
+    async def test_update_question_is_to_user(self, session: AsyncSession):
+        """Test updating is_to_user to true and then false."""
+        created = await _create_question_async(
+            session,
+            "user123",
+            schemas.UserQuestionSchema(
+                id="question-update-direction",
+                question="Who is this asked of?",
+            ),
+        )
+        assert created.is_to_user is False
+
+        asked_of_user = await _update_question_async(
+            session,
+            created,
+            PartialUserQuestionSchema(is_to_user=True),
+        )
+        assert asked_of_user.is_to_user is True
+
+        asked_of_agent = await _update_question_async(
+            session,
+            asked_of_user,
+            PartialUserQuestionSchema(is_to_user=False),
+        )
+        assert asked_of_agent.is_to_user is False
+
+    async def test_update_question_omits_is_to_user(self, session: AsyncSession):
+        """Test a partial update leaves is_to_user unchanged."""
+        created = await _create_question_async(
+            session,
+            "user123",
+            schemas.UserQuestionSchema(
+                id="question-preserve-direction",
+                question="Asked to the user?",
+                is_to_user=True,
+            ),
+        )
+
+        updated = await _update_question_async(
+            session,
+            created,
+            PartialUserQuestionSchema(question="Still asked to the user?"),
+        )
+
+        assert updated.question == "Still asked to the user?"
+        assert updated.is_to_user is True
+
     async def test_update_question_clears_answer(self, session: AsyncSession):
         """Test explicit None clears a question answer."""
         config_create = schemas.UserQuestionSchema(
@@ -2527,6 +2600,7 @@ class TestQuestionConfigMethods:
         )
 
         assert config.is_active is False
+        assert config.is_to_user is False
         assert config.answer is None
         assert config.user_uuid is None
 
@@ -2567,6 +2641,7 @@ class TestQuestionConfigMethods:
             question="Does schema conversion work?",
             answer="Schema conversion works.",
             is_active=True,
+            is_to_user=True,
             user_uuid="user123",
             updated_user_uuid="user456",
         )
@@ -2579,6 +2654,7 @@ class TestQuestionConfigMethods:
         assert schema.question == "Does schema conversion work?"
         assert schema.answer == "Schema conversion works."
         assert schema.is_active is True
+        assert schema.is_to_user is True
         assert schema.user_uuid == "user123"
         assert schema.updated_user_uuid == "user456"
 
