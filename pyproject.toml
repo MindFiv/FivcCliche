@@ -131,6 +131,8 @@ module = [
     "aiobotocore.*",
     "botocore",
     "botocore.*",
+    "dashscope",
+    "dashscope.*",
     "hindsight_client",
     "hindsight_client_api.*",
 ]
