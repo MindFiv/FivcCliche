@@ -1552,6 +1552,7 @@ async def create_question_config_async(
         question=config_create.question,
         answer=config_create.answer,
         is_active=config_create.is_active if hasattr(config_create, "is_active") else False,
+        is_to_user=config_create.is_to_user,
         updated_at=datetime.now(timezone.utc),
         updated_user_uuid=user.uuid,
     )
@@ -1571,12 +1572,13 @@ async def list_question_configs_async(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     is_active: bool | None = Query(None),
+    is_to_user: bool | None = Query(None),
     is_global: bool | None = Query(None),
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ) -> PaginatedResponse:
     filters = QuestionFilterSet(user.uuid, is_superuser=False)
-    filters.parse(is_active=is_active, is_global=is_global)
+    filters.parse(is_active=is_active, is_global=is_global, is_to_user=is_to_user)
     configs = await utils.list_user_scoped_async(
         session,
         models.UserQuestion,
@@ -1644,6 +1646,8 @@ async def update_question_config_async(
         config.answer = config_update.answer
     if "is_active" in fields_set and config_update.is_active is not None:
         config.is_active = config_update.is_active
+    if "is_to_user" in fields_set and config_update.is_to_user is not None:
+        config.is_to_user = config_update.is_to_user
     config.updated_at = datetime.now(timezone.utc)
     config.updated_user_uuid = user.uuid
     session.add(config)

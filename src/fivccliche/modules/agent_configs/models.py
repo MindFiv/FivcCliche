@@ -578,15 +578,19 @@ class UserQuestion(SQLModel, table=True):
         index=True,
     )
     question: str = Field(
-        description="User question text.",
+        description="Question text.",
     )
     answer: str | None = Field(
         default=None,
-        description="User answer text.",
+        description="Reply from the other party.",
     )
     is_active: bool = Field(
         default=False,
         description="User question active or not.",
+    )
+    is_to_user: bool = Field(
+        default=False,
+        description="Whether the question is asked to the user.",
     )
     user_uuid: str | None = Field(
         default=None,
@@ -615,6 +619,7 @@ class UserQuestion(SQLModel, table=True):
             question=self.question,
             answer=self.answer,
             is_active=self.is_active,
+            is_to_user=self.is_to_user,
             user_uuid=self.user_uuid,
             updated_at=self.updated_at,
             updated_user_uuid=self.updated_user_uuid,

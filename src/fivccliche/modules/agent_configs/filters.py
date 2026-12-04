@@ -51,5 +51,6 @@ class QuestionFilterSet(FilterSet):
                 ),
                 FilterGlobalField("is_global", models.UserQuestion.user_uuid),
                 FilterSimpleField("is_active", models.UserQuestion.is_active, operator.eq),
+                FilterSimpleField("is_to_user", models.UserQuestion.is_to_user, operator.eq),
             ]
         )

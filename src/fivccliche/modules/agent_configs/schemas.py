@@ -219,9 +219,13 @@ class UserQuestionSchema(BaseModel):
 
     uuid: str | None = Field(default=None, description="Question UUID (globally unique)")
     id: str = Field(..., description="Question ID (unique within user scope)")
-    question: str = Field(..., description="User question text")
-    answer: str | None = Field(default=None, description="User answer text")
+    question: str = Field(..., description="Question text")
+    answer: str | None = Field(default=None, description="Reply from the other party")
     is_active: bool = Field(default=False, description="Whether the question is active")
+    is_to_user: bool = Field(
+        default=False,
+        description="Whether the question is asked to the user. False means the user asks the agent.",
+    )
     user_uuid: str | None = Field(default=None, description="User UUID (read-only)")
     updated_at: datetime | None = Field(default=None, description="Last update time (read-only)")
     updated_user_uuid: str | None = Field(
