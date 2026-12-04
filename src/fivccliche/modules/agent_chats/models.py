@@ -117,6 +117,7 @@ class UserChatMessage(SQLModel, table=True):
         description="Tool calls (agent response).",
     )
     created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(
             DateTime(timezone=True),
             default=lambda: datetime.now(timezone.utc),
