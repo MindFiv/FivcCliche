@@ -79,6 +79,14 @@ class RemoteUserAuthenticatorImpl(IUserAuthenticator):
         """Create a credential for SSO user."""
         raise NotImplementedError
 
+    async def refresh_credential_async(
+        self,
+        refresh_token: str,
+        **kwargs,
+    ) -> UserCredential | None:
+        """Exchange a refresh token for a new credential."""
+        raise NotImplementedError
+
     async def verify_credential_async(self, access_token: str, **kwargs) -> IUser | None:
         """Authenticate a user from JWT claims without reading the user table."""
         try:
@@ -86,6 +94,9 @@ class RemoteUserAuthenticatorImpl(IUserAuthenticator):
                 access_token, self.token_secret_key, algorithms=[self.token_algorithm]
             )
         except jwt.InvalidTokenError:
+            return None
+
+        if "created_at" in payload:
             return None
 
         user_uuid = payload.get("sub")

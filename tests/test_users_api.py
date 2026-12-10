@@ -477,6 +477,28 @@ class TestUsersAPI:
         assert data["expires_in"] > 0
         assert len(data["access_token"]) > 0
 
+    def test_login_returns_refresh_token_with_default_lifetimes(self, client: TestClient):
+        """Default access lifetime is one day and refresh lifetime is seven days."""
+        admin_headers = self._get_admin_headers(client)
+        client.post(
+            "/users/",
+            json={
+                "username": "refreshuser",
+                "email": "refresh@example.com",
+                "password": "password123",
+            },
+            headers=admin_headers,
+        )
+        response = client.post(
+            "/users/login",
+            json={"username": "refreshuser", "password": "password123"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["expires_in"] == 86400
+        assert data["refresh_expires_in"] == 604800
+        assert len(data["refresh_token"]) > 0
+
     def test_login_wrong_password(self, client: TestClient):
         """Test login with wrong password."""
         client.post(
@@ -1222,3 +1244,195 @@ class TestUserStatusUpdate:
             "/users/login", json={"username": "testuser4", "password": "password123"}
         )
         assert login.status_code == 401
+
+
+class TestRefreshLogin:
+    """Refresh tokens exchanged through POST /users/login/."""
+
+    def _create_user(self, client: TestClient, username: str) -> None:
+        admin = client.post("/users/login", json={"username": "admin", "password": "admin123"})
+        client.post(
+            "/users/",
+            json={
+                "username": username,
+                "email": f"{username}@example.com",
+                "password": "password123",
+            },
+            headers={"Authorization": f"Bearer {admin.json()['access_token']}"},
+        )
+
+    def test_login_refresh_rotates_and_password_login_invalidates(self, client: TestClient):
+        """Refresh rotates the token. A later password login kills the previous one."""
+        self._create_user(client, "httprefresh")
+        first = client.post(
+            "/users/login",
+            json={"username": "httprefresh", "password": "password123"},
+        )
+        assert first.status_code == 200
+        second = client.post(
+            "/users/login",
+            json={"refresh_token": first.json()["refresh_token"]},
+        )
+        assert second.status_code == 200
+        assert second.json()["refresh_token"] != first.json()["refresh_token"]
+        stale = client.post(
+            "/users/login",
+            json={"refresh_token": first.json()["refresh_token"]},
+        )
+        assert stale.status_code == 401
+        assert stale.json()["detail"] == "Invalid refresh token"
+        third = client.post(
+            "/users/login",
+            json={"refresh_token": second.json()["refresh_token"]},
+        )
+        assert third.status_code == 200
+        password_again = client.post(
+            "/users/login",
+            json={"username": "httprefresh", "password": "password123"},
+        )
+        assert password_again.status_code == 200
+        killed = client.post(
+            "/users/login",
+            json={"refresh_token": third.json()["refresh_token"]},
+        )
+        assert killed.status_code == 401
+
+    def test_refresh_token_cannot_be_bearer(self, client: TestClient):
+        """The access token authorizes /users/self. The refresh token does not."""
+        self._create_user(client, "bearerhttp")
+        login = client.post(
+            "/users/login",
+            json={"username": "bearerhttp", "password": "password123"},
+        )
+        access = client.get(
+            "/users/self",
+            headers={"Authorization": f"Bearer {login.json()['access_token']}"},
+        )
+        refresh = client.get(
+            "/users/self",
+            headers={"Authorization": f"Bearer {login.json()['refresh_token']}"},
+        )
+        assert access.status_code == 200
+        assert refresh.status_code == 401
+
+    def test_login_body_must_be_exactly_one_credential(self, client: TestClient):
+        """Empty, partial, and mixed login bodies are 422."""
+        empty = client.post("/users/login", json={})
+        username_only = client.post("/users/login", json={"username": "admin"})
+        mixed = client.post(
+            "/users/login",
+            json={"refresh_token": "token", "password": "secret"},
+        )
+        assert empty.status_code == 422
+        assert username_only.status_code == 422
+        assert mixed.status_code == 422
+        assert "Provide username and password, or a refresh token." in empty.text
+        assert "Provide username and password, or a refresh token." in username_only.text
+        assert "Provide either username and password or a refresh token, not both." in mixed.text
+
+    def test_signed_in_at_after_created_at_rejects_refresh(self, client: TestClient):
+        """A later signed_in_at kills the refresh token. An equal one does not."""
+        import jwt
+        from datetime import datetime, timedelta, timezone
+        from sqlmodel import select
+
+        from fivccliche.modules.users.models import User
+
+        self._create_user(client, "signcompare")
+        login = client.post(
+            "/users/login",
+            json={"username": "signcompare", "password": "password123"},
+        )
+        refresh_token = login.json()["refresh_token"]
+        created_at = jwt.decode(refresh_token, options={"verify_signature": False})["created_at"]
+
+        async def set_signed_in_at(when: datetime) -> None:
+            result = await client.async_session.execute(
+                select(User).where(User.username == "signcompare")
+            )
+            user = result.scalar_one()
+            user.signed_in_at = when
+            client.async_session.add(user)
+            await client.async_session.commit()
+
+        client.loop.run_until_complete(
+            set_signed_in_at(datetime.fromtimestamp(created_at, timezone.utc))
+        )
+        equal = client.post("/users/login", json={"refresh_token": refresh_token})
+        assert equal.status_code == 200
+
+        newer_token = equal.json()["refresh_token"]
+        newer_created = jwt.decode(newer_token, options={"verify_signature": False})["created_at"]
+        client.loop.run_until_complete(
+            set_signed_in_at(
+                datetime.fromtimestamp(newer_created, timezone.utc) + timedelta(seconds=1)
+            )
+        )
+        rejected = client.post("/users/login", json={"refresh_token": newer_token})
+        assert rejected.status_code == 401
+        assert rejected.json()["detail"] == "Invalid refresh token"
+
+    def test_inactive_user_refresh_keeps_signed_in_at(self, client: TestClient):
+        """Deactivation blocks refresh and leaves signed_in_at unchanged."""
+        from sqlmodel import select
+
+        from fivccliche.modules.users.models import User
+
+        self._create_user(client, "httpoff")
+        login = client.post(
+            "/users/login",
+            json={"username": "httpoff", "password": "password123"},
+        )
+        admin = client.post("/users/login", json={"username": "admin", "password": "admin123"})
+
+        async def read_signed_in_at():
+            result = await client.async_session.execute(
+                select(User).where(User.username == "httpoff")
+            )
+            user = result.scalar_one()
+            await client.async_session.refresh(user)
+            return user.uuid, user.signed_in_at
+
+        user_uuid, before = client.loop.run_until_complete(read_signed_in_at())
+        status = client.patch(
+            f"/users/{user_uuid}/status/",
+            json={"is_active": False},
+            headers={"Authorization": f"Bearer {admin.json()['access_token']}"},
+        )
+        assert status.status_code == 200
+        refreshed = client.post(
+            "/users/login",
+            json={"refresh_token": login.json()["refresh_token"]},
+        )
+        assert refreshed.status_code == 401
+        _, after = client.loop.run_until_complete(read_signed_in_at())
+        assert after == before
+
+    def test_impersonation_returns_refresh_and_kills_previous(self, client: TestClient):
+        """Impersonation returns a refresh token and invalidates the user's previous one."""
+        admin = client.post("/users/login", json={"username": "admin", "password": "admin123"})
+        admin_headers = {"Authorization": f"Bearer {admin.json()['access_token']}"}
+        created = client.post(
+            "/users/",
+            json={
+                "username": "imprefresh",
+                "email": "imprefresh@example.com",
+                "password": "password123",
+            },
+            headers=admin_headers,
+        )
+        login = client.post(
+            "/users/login",
+            json={"username": "imprefresh", "password": "password123"},
+        )
+        impersonated = client.get(
+            f"/users/{created.json()['uuid']}/impersonate/",
+            headers=admin_headers,
+        )
+        assert impersonated.status_code == 200
+        assert len(impersonated.json()["refresh_token"]) > 0
+        stale = client.post(
+            "/users/login",
+            json={"refresh_token": login.json()["refresh_token"]},
+        )
+        assert stale.status_code == 401

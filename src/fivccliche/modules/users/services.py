@@ -53,26 +53,73 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
         self.cache = query_component(component_site, ICache)
         config = query_component(component_site, IConfig)
         config = config.get_session("auth")
-        self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 12)
+        self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 24)
+        self.token_refresh_expire_hours = to_float(
+            config.get_value("REFRESH_EXPIRATION_HOURS"), 168
+        )
 
-    def _create_access_token(self, user: User) -> UserCredential:
-        """Create a JWT access token for a user."""
-        time_now = datetime.now(timezone.utc)
-        time_expire = time_now + timedelta(hours=self.token_expire_hours)
+    def _create_access_token(
+        self,
+        user: User,
+        issued_at: datetime | None = None,
+        created_at: datetime | None = None,
+    ) -> UserCredential:
+        """Create an access JWT and a refresh JWT for a user."""
+        if issued_at is None:
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+        if created_at is None:
+            created_at = issued_at
+        identity = {
+            "sub": user.uuid,
+            "username": user.username,
+            "email": None if user.email is None else str(user.email),
+            "iat": issued_at,
+        }
         access_token = jwt.encode(
             {
-                "sub": user.uuid,
-                "username": user.username,
-                "email": None if user.email is None else str(user.email),
+                **identity,
                 "is_superuser": user.is_superuser,
-                "iat": time_now,
-                "exp": time_expire,
+                "exp": issued_at + timedelta(hours=self.token_expire_hours),
             },
             self.token_secret_key,
             algorithm=self.token_algorithm,
         )
-        expires_in = int(self.token_expire_hours * 3600)  # Convert hours to seconds
-        return UserCredential(access_token=access_token, expires_in=expires_in)
+        refresh_token = jwt.encode(
+            {
+                **identity,
+                "exp": issued_at + timedelta(hours=self.token_refresh_expire_hours),
+                "created_at": int(created_at.timestamp()),
+            },
+            self.token_secret_key,
+            algorithm=self.token_algorithm,
+        )
+        return UserCredential(
+            access_token=access_token,
+            expires_in=int(self.token_expire_hours * 3600),
+            refresh_token=refresh_token,
+            refresh_expires_in=int(self.token_refresh_expire_hours * 3600),
+        )
+
+    def _sign_in_marks(
+        self, user: User, *, refresh_created_at: datetime | None = None
+    ) -> tuple[datetime, datetime] | None:
+        """Truncate now to UTC seconds, bump past prior signed_in_at, store on user."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        previous: datetime | None = None
+        if user.signed_in_at is not None:
+            previous = user.signed_in_at
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=timezone.utc)
+            else:
+                previous = previous.astimezone(timezone.utc)
+            previous = previous.replace(microsecond=0)
+            if refresh_created_at is not None and previous > refresh_created_at:
+                return None
+        created_mark = now
+        if previous is not None and created_mark <= previous:
+            created_mark = previous + timedelta(seconds=1)
+        user.signed_in_at = created_mark
+        return now, created_mark
 
     async def verify_credential_async(self, access_token: str, **kwargs) -> IUser | None:
         """Decode the token, and confirm superuser claims against the user table."""
@@ -126,9 +173,11 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
                 user = None
             if not user:
                 return None
-            user.signed_in_at = datetime.now(timezone.utc)
+            marks = self._sign_in_marks(user)
+            assert marks is not None
+            now, created_mark = marks
             db_session.add(user)
-            credential = self._create_access_token(user)
+            credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
             return credential
 
@@ -166,9 +215,51 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
 
             if not user or not user.is_active:
                 return None
-            user.signed_in_at = datetime.now(timezone.utc)
+            marks = self._sign_in_marks(user)
+            assert marks is not None
+            now, created_mark = marks
             db_session.add(user)
-            credential = self._create_access_token(user)
+            credential = self._create_access_token(user, now, created_mark)
+            await db_session.commit()
+            return credential
+
+    async def refresh_credential_async(
+        self,
+        refresh_token: str,
+        **kwargs,
+    ) -> UserCredential | None:
+        """Exchange a refresh token for a new credential."""
+        try:
+            payload = jwt.decode(
+                refresh_token, self.token_secret_key, algorithms=[self.token_algorithm]
+            )
+        except jwt.InvalidTokenError:
+            return None
+
+        created_at = payload.get("created_at")
+        user_uuid = payload.get("sub")
+        username = payload.get("username")
+        if "email" not in payload or "is_superuser" in payload:
+            return None
+        email = payload.get("email")
+        if isinstance(created_at, bool) or not isinstance(created_at, int):
+            return None
+        if not isinstance(user_uuid, str) or not isinstance(username, str):
+            return None
+        if email is not None and not isinstance(email, str):
+            return None
+
+        async with get_db_session_context_async() as db_session:
+            user = await get_user_async(db_session, user_uuid=user_uuid)
+            if user is None or not user.is_active:
+                return None
+            created = datetime.fromtimestamp(created_at, timezone.utc)
+            marks = self._sign_in_marks(user, refresh_created_at=created)
+            if marks is None:
+                return None
+            now, created_mark = marks
+            db_session.add(user)
+            credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
             return credential
 

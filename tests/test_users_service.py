@@ -437,6 +437,71 @@ class TestSSOAuthentication:
         assert stored is not None
         assert stored.signed_in_at is None
 
+    async def test_sso_credential_refresh_matches_signed_in_at(
+        self, authenticator, session: AsyncSession
+    ):
+        """SSO stores signed_in_at at the refresh token created_at."""
+        import jwt
+
+        credential = await authenticator.create_sso_credential_async(
+            username="ssorefresh",
+            attributes={"email": "ssorefresh@example.com"},
+        )
+        assert credential is not None
+        assert credential.expires_in == 43200
+        assert credential.refresh_expires_in == 604800
+        payload = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        user = await methods.get_user_async(session, username="ssorefresh")
+        assert user is not None
+        assert user.signed_in_at is not None
+        assert int(user.signed_in_at.timestamp()) == payload["created_at"]
+        assert "is_superuser" not in payload
+        assert payload["exp"] == int(payload["iat"]) + credential.refresh_expires_in
+        access_payload = jwt.decode(
+            credential.access_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert "created_at" not in access_payload
+        assert access_payload["is_superuser"] is False
+
+    async def test_sso_does_not_rewind_signed_in_at(self, authenticator, session: AsyncSession):
+        """SSO must not move signed_in_at backward and revive a dead refresh token."""
+        from datetime import datetime, timedelta, timezone
+
+        await methods.create_user_async(
+            session,
+            username="ssorewind",
+            email="ssorewind@example.com",
+            password=None,
+        )
+        first = await authenticator.create_credential_async("ssorewind", "", ignore_password=True)
+        assert first is not None
+        second = await authenticator.refresh_credential_async(first.refresh_token)
+        assert second is not None
+        assert await authenticator.refresh_credential_async(first.refresh_token) is None
+
+        user = await methods.get_user_async(session, username="ssorewind")
+        assert user is not None
+        ahead = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=30)
+        user.signed_in_at = ahead
+        session.add(user)
+        await session.commit()
+
+        sso = await authenticator.create_sso_credential_async(
+            username="ssorewind",
+            attributes={"email": "ssorewind@example.com"},
+        )
+        assert sso is not None
+        assert await authenticator.refresh_credential_async(first.refresh_token) is None
+        await session.refresh(user)
+        assert user.signed_in_at is not None
+        assert user.signed_in_at.replace(tzinfo=timezone.utc) >= ahead.replace(tzinfo=timezone.utc)
+
 
 class TestUserAuthenticatorCaching:
     """Test cases for UserAuthenticatorImpl caching functionality."""
@@ -758,3 +823,278 @@ class TestUserAuthenticatorCaching:
             algorithm=authenticator.token_algorithm,
         )
         assert await remote.verify_credential_async(expired) is None
+
+
+class TestTokenVerification:
+    @pytest.fixture
+    def mock_cache(self):
+        """Create a mock cache for testing."""
+        return Mock()
+
+    @pytest.fixture
+    def mock_config(self):
+        """Create a mock config for testing."""
+        config_session = Mock()
+        config_session.get_value.side_effect = lambda key: {
+            "EXPIRATION_HOURS": "12",
+            "ALGORITHM": "HS256",
+            "SECRET_KEY": "test-secret-key",
+        }.get(key)
+
+        config = Mock()
+        config.get_session.return_value = config_session
+        return config
+
+    @pytest.fixture
+    def authenticator(self, mock_cache, mock_config):
+        """Create a UserAuthenticatorImpl instance with mocked dependencies."""
+
+        def query_side_effect(site, interface):
+            from fivcglue.interfaces.caches import ICache
+            from fivcglue.interfaces.configs import IConfig
+
+            if interface == ICache:
+                return mock_cache
+            elif interface == IConfig:
+                return mock_config
+            return None
+
+        with (
+            patch(
+                "fivccliche.modules.users.services.query_component",
+                side_effect=query_side_effect,
+            ),
+            patch(
+                "fivccliche.services.implements.auth_remote.query_component",
+                side_effect=query_side_effect,
+            ),
+        ):
+            authenticator = UserAuthenticatorImpl(Mock())
+            return authenticator
+
+    async def test_refresh_token_is_not_an_access_token(self, authenticator, session: AsyncSession):
+        """A refresh JWT cannot authorize a Bearer request."""
+        user = await methods.create_user_async(
+            session,
+            username="bearerrefresh",
+            email="bearerrefresh@example.com",
+            password="password123",
+        )
+        credential = authenticator._create_access_token(user)
+        assert await authenticator.verify_credential_async(credential.access_token) is not None
+        assert await authenticator.verify_credential_async(credential.refresh_token) is None
+
+
+class TestRefreshCredential:
+    """Refresh token exchange."""
+
+    @pytest.fixture
+    def mock_cache(self):
+        return Mock()
+
+    @pytest.fixture
+    def mock_config(self):
+        config_session = Mock()
+        config_session.get_value.side_effect = lambda key: {
+            "EXPIRATION_HOURS": "12",
+            "ALGORITHM": "HS256",
+            "SECRET_KEY": "test-secret-key",
+        }.get(key)
+        config = Mock()
+        config.get_session.return_value = config_session
+        return config
+
+    @pytest.fixture
+    def authenticator(self, mock_cache, mock_config):
+        def query_side_effect(site, interface):
+            from fivcglue.interfaces.caches import ICache
+            from fivcglue.interfaces.configs import IConfig
+
+            if interface == ICache:
+                return mock_cache
+            if interface == IConfig:
+                return mock_config
+            return None
+
+        with (
+            patch(
+                "fivccliche.modules.users.services.query_component",
+                side_effect=query_side_effect,
+            ),
+            patch(
+                "fivccliche.services.implements.auth_remote.query_component",
+                side_effect=query_side_effect,
+            ),
+        ):
+            return UserAuthenticatorImpl(Mock())
+
+    async def test_refresh_rotates_token(self, authenticator, session: AsyncSession):
+        """The presented refresh token dies and the new one can be exchanged."""
+        import jwt
+        from datetime import datetime, timedelta, timezone
+
+        await methods.create_user_async(
+            session,
+            username="rotuser",
+            email="rot@example.com",
+            password="password123",
+        )
+        first = await authenticator.create_credential_async("rotuser", "password123")
+        assert first is not None
+        second = await authenticator.refresh_credential_async(first.refresh_token)
+        assert second is not None
+        assert second.refresh_token != first.refresh_token
+        assert await authenticator.refresh_credential_async(first.refresh_token) is None
+        third = await authenticator.refresh_credential_async(second.refresh_token)
+        assert third is not None
+        user = await methods.get_user_async(session, username="rotuser")
+        assert user is not None
+        assert (
+            int(user.signed_in_at.timestamp())
+            == jwt.decode(
+                third.refresh_token,
+                authenticator.token_secret_key,
+                algorithms=[authenticator.token_algorithm],
+            )["created_at"]
+        )
+
+        issued = jwt.decode(
+            third.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )["created_at"]
+        user.signed_in_at = datetime.fromtimestamp(issued, timezone.utc)
+        session.add(user)
+        await session.commit()
+        same_time = await authenticator.refresh_credential_async(third.refresh_token)
+        assert same_time is not None
+
+        same_created = jwt.decode(
+            same_time.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )["created_at"]
+        user.signed_in_at = datetime.fromtimestamp(same_created, timezone.utc) + timedelta(
+            seconds=1
+        )
+        kept = user.signed_in_at
+        session.add(user)
+        await session.commit()
+        assert await authenticator.refresh_credential_async(same_time.refresh_token) is None
+        await session.refresh(user)
+        assert user.signed_in_at == kept
+
+    async def test_refresh_accepts_naive_signed_in_at_equal_created_at(
+        self, authenticator, session: AsyncSession
+    ):
+        """SQLite naive signed_in_at must compare safely with aware refresh created_at."""
+        import jwt
+        from datetime import datetime, timezone
+
+        await methods.create_user_async(
+            session,
+            username="naive-signed-in",
+            email="naive@example.com",
+            password="password123",
+        )
+        credential = await authenticator.create_credential_async("naive-signed-in", "password123")
+        assert credential is not None
+        created_at = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )["created_at"]
+        user = await methods.get_user_async(session, username="naive-signed-in")
+        assert user is not None
+        user.signed_in_at = datetime.utcfromtimestamp(created_at)
+        session.add(user)
+        await session.commit()
+
+        refreshed = await authenticator.refresh_credential_async(credential.refresh_token)
+        assert refreshed is not None
+
+    async def test_refresh_inactive_user_does_not_write_signed_in_at(
+        self, authenticator, session: AsyncSession
+    ):
+        """An inactive user cannot refresh, and signed_in_at stays put."""
+        await methods.create_user_async(
+            session,
+            username="inactive-refresh",
+            email="inactive-refresh@example.com",
+            password="password123",
+        )
+        credential = await authenticator.create_credential_async("inactive-refresh", "password123")
+        assert credential is not None
+        user = await methods.get_user_async(session, username="inactive-refresh")
+        assert user is not None
+        kept = user.signed_in_at
+        user.is_active = False
+        session.add(user)
+        await session.commit()
+        assert await authenticator.refresh_credential_async(credential.refresh_token) is None
+        await session.refresh(user)
+        assert user.signed_in_at == kept
+
+    async def test_refresh_rejects_access_token(self, authenticator, session: AsyncSession):
+        """An access token is not a refresh token."""
+        await methods.create_user_async(
+            session,
+            username="access-as-refresh",
+            email="access-as-refresh@example.com",
+            password="password123",
+        )
+        credential = await authenticator.create_credential_async("access-as-refresh", "password123")
+        assert credential is not None
+        assert await authenticator.refresh_credential_async(credential.access_token) is None
+
+    async def test_refresh_omits_superuser_and_expires(self, authenticator, session: AsyncSession):
+        """Refresh tokens expire and do not carry an admin claim."""
+        import jwt
+        from datetime import datetime, timedelta, timezone
+
+        await methods.create_user_async(
+            session,
+            username="refresh-claims",
+            email="refresh-claims@example.com",
+            password="password123",
+            is_superuser=True,
+        )
+        credential = await authenticator.create_credential_async("refresh-claims", "password123")
+        assert credential is not None
+        payload = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert "is_superuser" not in payload
+        assert payload["exp"] == int(payload["iat"]) + credential.refresh_expires_in
+        expired = jwt.encode(
+            {**payload, "exp": datetime.now(timezone.utc) - timedelta(seconds=5)},
+            authenticator.token_secret_key,
+            algorithm=authenticator.token_algorithm,
+        )
+        assert await authenticator.refresh_credential_async(expired) is None
+        with_admin_claim = jwt.encode(
+            {**payload, "is_superuser": True},
+            authenticator.token_secret_key,
+            algorithm=authenticator.token_algorithm,
+        )
+        assert await authenticator.refresh_credential_async(with_admin_claim) is None
+        refreshed = await authenticator.refresh_credential_async(credential.refresh_token)
+        assert refreshed is not None
+        access_payload = jwt.decode(
+            refreshed.access_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert access_payload["is_superuser"] is True
+
+    async def test_remote_refresh_is_not_implemented(self, mock_config):
+        """Remote verifiers do not exchange refresh tokens."""
+        with patch(
+            "fivccliche.services.implements.auth_remote.query_component",
+            return_value=mock_config,
+        ):
+            remote = RemoteUserAuthenticatorImpl(Mock())
+        with pytest.raises(NotImplementedError):
+            await remote.refresh_credential_async("not-a-token")

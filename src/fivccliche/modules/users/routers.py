@@ -75,20 +75,33 @@ async def create_user_async(
 async def login_user_async(
     user_login: schemas.UserLogin,
 ) -> schemas.UserLoginResponse:
-    """Authenticate a user and return user data with JWT token."""
-    credential = await default_auth.create_credential_async(
-        user_login.username,
-        user_login.password,
-    )
-    if not credential:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
-        )
-
+    """Authenticate with a password or exchange a refresh token."""
+    if user_login.refresh_token:
+        credential = await default_auth.refresh_credential_async(user_login.refresh_token)
+        if not credential:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid refresh token",
+            )
+    else:
+        username = user_login.username
+        password = user_login.password
+        if not username or not password:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Provide username and password, or a refresh token.",
+            )
+        credential = await default_auth.create_credential_async(username, password)
+        if not credential:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid username or password",
+            )
     return schemas.UserLoginResponse(
         access_token=credential.access_token,
         expires_in=credential.expires_in,
+        refresh_token=credential.refresh_token,
+        refresh_expires_in=credential.refresh_expires_in,
     )
 
 
@@ -297,4 +310,6 @@ async def impersonate_user_async(
     return schemas.UserLoginResponse(
         access_token=credential.access_token,
         expires_in=credential.expires_in,
+        refresh_token=credential.refresh_token,
+        refresh_expires_in=credential.refresh_expires_in,
     )
