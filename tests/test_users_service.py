@@ -789,7 +789,53 @@ class TestUserAuthenticatorCaching:
         assert await remote.verify_credential_async(expired) is None
 
 
-class TestTokenVerification(TestUserAuthenticatorCaching):
+class TestTokenVerification:
+    @pytest.fixture
+    def mock_cache(self):
+        """Create a mock cache for testing."""
+        return Mock()
+
+    @pytest.fixture
+    def mock_config(self):
+        """Create a mock config for testing."""
+        config_session = Mock()
+        config_session.get_value.side_effect = lambda key: {
+            "EXPIRATION_HOURS": "12",
+            "ALGORITHM": "HS256",
+            "SECRET_KEY": "test-secret-key",
+        }.get(key)
+
+        config = Mock()
+        config.get_session.return_value = config_session
+        return config
+
+    @pytest.fixture
+    def authenticator(self, mock_cache, mock_config):
+        """Create a UserAuthenticatorImpl instance with mocked dependencies."""
+
+        def query_side_effect(site, interface):
+            from fivcglue.interfaces.caches import ICache
+            from fivcglue.interfaces.configs import IConfig
+
+            if interface == ICache:
+                return mock_cache
+            elif interface == IConfig:
+                return mock_config
+            return None
+
+        with (
+            patch(
+                "fivccliche.modules.users.services.query_component",
+                side_effect=query_side_effect,
+            ),
+            patch(
+                "fivccliche.services.implements.auth_remote.query_component",
+                side_effect=query_side_effect,
+            ),
+        ):
+            authenticator = UserAuthenticatorImpl(Mock())
+            return authenticator
+
     async def test_refresh_token_is_not_an_access_token(self, authenticator, session: AsyncSession):
         """A refresh JWT cannot authorize a Bearer request."""
         user = await methods.create_user_async(
