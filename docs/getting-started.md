@@ -45,13 +45,23 @@ python -m fivccliche.cli serve
 
 ## Authenticate
 
+Password login:
+
 ```bash
 curl -X POST http://localhost:8000/api/users/login/ \
   -H "Content-Type: application/json" \
   -d '{"username": "admin", "password": "your-password"}'
 ```
 
-Send the token as `Authorization: Bearer <access_token>` on later requests.
+Refresh:
+
+```bash
+curl -X POST http://localhost:8000/api/users/login/ \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "<refresh_token>"}'
+```
+
+The JSON response contains `access_token`, `expires_in`, `refresh_token`, and `refresh_expires_in`. Send `Authorization: Bearer <access_token>` on later requests. The refresh token is not a Bearer token.
 
 Create and list user-scoped configs under `/api/configs/` (embeddings, models, asrs, agents, tools, skills, questions). Superusers create globals (`user_uuid` is null); regular users can read those but cannot update or delete them.
 
