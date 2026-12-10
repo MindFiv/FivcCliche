@@ -7,6 +7,7 @@ from fastapi import (
     responses,
 )
 
+from fivccliche.modules.users.schemas import checked_locale_field
 from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
 from fivccliche.utils.deps import (
     get_authenticator_async,
@@ -16,7 +17,7 @@ from fivccliche.utils.deps import (
 )
 from fivccliche.utils.types import to_bool
 
-router = APIRouter(prefix="/sso", tags=["sso"])
+router = APIRouter(prefix="/users/sso", tags=["sso"])
 
 
 @router.get(
@@ -26,10 +27,30 @@ router = APIRouter(prefix="/sso", tags=["sso"])
 async def login(
     next: str | None = None,  # noqa
     ticket: str | None = None,
+    language: str | None = None,
+    timezone: str | None = None,
     user: IUser = Depends(get_authenticated_user_optional_async),
     auth: IUserAuthenticator = Depends(get_authenticator_async),
     config: configs.IConfig = Depends(get_config_async),
 ):
+    errors: list[str] = []
+    clean_language: str | None = None
+    clean_timezone: str | None = None
+    for field, value in (("language", language), ("timezone", timezone)):
+        try:
+            checked = checked_locale_field(field, value)
+        except ValueError as exc:
+            errors.append(str(exc))
+        else:
+            if field == "language":
+                clean_language = checked
+            else:
+                clean_timezone = checked
+    if len(errors) == 1:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors[0])
+    if errors:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=errors)
+
     # check if user is already logged in
     if user:
         return responses.RedirectResponse(next or "")
@@ -55,6 +76,7 @@ async def login(
     credential = await auth.create_sso_credential_async(
         username=username,
         attributes=attributes or {},
+        locale=(clean_language, clean_timezone),
     )
 
     if not credential:

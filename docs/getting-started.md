@@ -63,6 +63,8 @@ curl -X POST http://localhost:8000/api/users/login/ \
 
 The JSON response contains `access_token`, `expires_in`, `refresh_token`, and `refresh_expires_in`. Send `Authorization: Bearer <access_token>` on later requests. The refresh token is not a Bearer token. It expires after `refresh_expires_in` seconds (default one week) even if it is never used.
 
+Optional `language` and `timezone` on that login body, or on `GET /api/users/sso/login`, are stored in `preferences` when those keys are absent. The defaults are `zh-CN` and `Asia/Shanghai`. An invalid value returns 422. Change either key later with `PATCH /api/users/self/`.
+
 Create and list user-scoped configs under `/api/configs/` (embeddings, models, asrs, agents, tools, skills, questions). Superusers create globals (`user_uuid` is null); regular users can read those but cannot update or delete them.
 
 ## Next

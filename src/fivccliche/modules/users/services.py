@@ -15,8 +15,9 @@ from fivccliche.utils.types import to_float
 
 from .jobs import ChangePasswordJob, CreateSuperuserJob
 from .models import User
-from .utils import create_user_async, get_user_async
 from .routers import router
+from .sso import router as sso_router
+from .utils import create_user_async, fill_missing_locale, get_user_async
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +174,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
                 user = None
             if not user:
                 return None
+            locale = kwargs.get("locale")
+            if locale is not None:
+                language, timezone_name = locale
+                user.preferences = fill_missing_locale(user.preferences, language, timezone_name)
             marks = self._sign_in_marks(user)
             assert marks is not None
             now, created_mark = marks
@@ -215,6 +220,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
 
             if not user or not user.is_active:
                 return None
+            locale = kwargs.get("locale")
+            if locale is not None:
+                language, timezone_name = locale
+                user.preferences = fill_missing_locale(user.preferences, language, timezone_name)
             marks = self._sign_in_marks(user)
             assert marks is not None
             now, created_mark = marks
@@ -253,6 +262,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             user = await get_user_async(db_session, user_uuid=user_uuid)
             if user is None or not user.is_active:
                 return None
+            locale = kwargs.get("locale")
+            if locale is not None:
+                language, timezone_name = locale
+                user.preferences = fill_missing_locale(user.preferences, language, timezone_name)
             created = datetime.fromtimestamp(created_at, timezone.utc)
             marks = self._sign_in_marks(user, refresh_created_at=created)
             if marks is None:
@@ -294,3 +307,4 @@ class ModuleImpl(IModule):
     def mount(self, app: FastAPI, **kwargs) -> None:
         logger.info("users module mounted")
         app.include_router(router, **kwargs)
+        app.include_router(sso_router, **kwargs)

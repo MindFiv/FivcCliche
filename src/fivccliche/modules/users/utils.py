@@ -12,6 +12,20 @@ from fivccliche.utils.types import UNSET, UnsetType
 from . import models
 
 
+def fill_missing_locale(
+    preferences: dict | None,
+    language: str | None,
+    timezone_name: str | None,
+) -> dict:
+    """Copy preferences and set language or timezone only when that key is absent."""
+    stored = {} if preferences is None else dict(preferences)
+    if "language" not in stored:
+        stored["language"] = "zh-CN" if language is None else language
+    if "timezone" not in stored:
+        stored["timezone"] = "Asia/Shanghai" if timezone_name is None else timezone_name
+    return stored
+
+
 async def create_user_async(
     session: AsyncSession,
     username: str,

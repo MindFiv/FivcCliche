@@ -1,7 +1,17 @@
+import re
 from datetime import datetime
 from enum import StrEnum
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 
 class UserOrderBy(StrEnum):
@@ -70,12 +80,38 @@ class UserPasswordUpdate(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=255, description="New password")
 
 
+_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+
+
+def checked_locale_field(field: str, value: str | None) -> str | None:
+    """Return None for an absent locale value, or the value when it is valid."""
+    if value is None or value == "":
+        return None
+    if field == "language":
+        if _LANGUAGE_TAG.fullmatch(value) is None:
+            raise ValueError("language must be a tag such as zh-CN.")
+        return value
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError:
+        raise ValueError("timezone must be an IANA name such as Asia/Shanghai.") from None
+    return value
+
+
 class UserLogin(BaseModel):
     """Schema for password login or refresh."""
 
     username: str | None = Field(None, description="Username or email")
     password: str | None = Field(None, description="User password")
     refresh_token: str | None = Field(None, description="JWT refresh token")
+    language: str | None = Field(None, description="BCP 47 language tag such as zh-CN")
+    timezone: str | None = Field(None, description="IANA timezone such as Asia/Shanghai")
+
+    @field_validator("language", "timezone")
+    @classmethod
+    def locale_fields(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject a present locale value that is not a tag or an IANA name."""
+        return checked_locale_field(info.field_name or "", value)
 
     @model_validator(mode="after")
     def exactly_one_credential(self) -> "UserLogin":
