@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 
@@ -182,6 +183,52 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             if not user or not user.is_active:
                 return None
             issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+            user.signed_in_at = issued_at
+            db_session.add(user)
+            credential = self._create_access_token(user, issued_at)
+            await db_session.commit()
+            return credential
+
+    async def refresh_credential_async(
+        self,
+        refresh_token: str,
+        **kwargs,
+    ) -> UserCredential | None:
+        """Exchange a refresh token for a new credential."""
+        try:
+            payload = jwt.decode(
+                refresh_token, self.token_secret_key, algorithms=[self.token_algorithm]
+            )
+        except jwt.InvalidTokenError:
+            return None
+
+        created_at = payload.get("created_at")
+        user_uuid = payload.get("sub")
+        username = payload.get("username")
+        is_superuser = payload.get("is_superuser")
+        if "email" not in payload:
+            return None
+        email = payload.get("email")
+        if isinstance(created_at, bool) or not isinstance(created_at, int):
+            return None
+        if not isinstance(user_uuid, str) or not isinstance(username, str):
+            return None
+        if not isinstance(is_superuser, bool):
+            return None
+        if email is not None and not isinstance(email, str):
+            return None
+
+        async with get_db_session_context_async() as db_session:
+            user = await get_user_async(db_session, user_uuid=user_uuid)
+            if user is None or not user.is_active:
+                return None
+            created = datetime.fromtimestamp(created_at, timezone.utc)
+            if user.signed_in_at is not None and user.signed_in_at > created:
+                return None
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+            if user.signed_in_at is not None and issued_at <= user.signed_in_at:
+                await asyncio.sleep(1.1)
+                issued_at = datetime.now(timezone.utc).replace(microsecond=0)
             user.signed_in_at = issued_at
             db_session.add(user)
             credential = self._create_access_token(user, issued_at)

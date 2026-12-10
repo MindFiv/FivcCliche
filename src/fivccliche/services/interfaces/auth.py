@@ -76,6 +76,14 @@ class IUserAuthenticator(IComponent):
         """Create a credential for SSO user."""
 
     @abstractmethod
+    async def refresh_credential_async(
+        self,
+        refresh_token: str,
+        **kwargs,  # ignore additional arguments
+    ) -> UserCredential | None:
+        """Exchange a refresh token for a new credential."""
+
+    @abstractmethod
     async def verify_credential_async(
         self,
         access_token: str,
