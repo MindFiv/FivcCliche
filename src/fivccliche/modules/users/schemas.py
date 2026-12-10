@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 class UserOrderBy(StrEnum):
@@ -71,10 +71,25 @@ class UserPasswordUpdate(BaseModel):
 
 
 class UserLogin(BaseModel):
-    """Schema for user login."""
+    """Schema for password login or refresh."""
 
-    username: str = Field(..., description="Username or email")
-    password: str = Field(..., description="User password")
+    username: str | None = Field(None, description="Username or email")
+    password: str | None = Field(None, description="User password")
+    refresh_token: str | None = Field(None, description="JWT refresh token")
+
+    @model_validator(mode="after")
+    def exactly_one_credential(self) -> "UserLogin":
+        """Accept a password pair or a refresh token, and nothing else."""
+        has_refresh = bool(self.refresh_token)
+        has_username = bool(self.username)
+        has_password = bool(self.password)
+        if has_refresh and (has_username or has_password):
+            raise ValueError(
+                "Provide either username and password or a refresh token, not both."
+            )
+        if has_refresh or (has_username and has_password):
+            return self
+        raise ValueError("Provide username and password, or a refresh token.")
 
 
 class UserLoginResponse(BaseModel):

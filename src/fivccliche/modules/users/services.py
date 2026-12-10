@@ -147,10 +147,20 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
                 user = None
             if not user:
                 return None
-            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
-            user.signed_in_at = issued_at
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            created_mark = now
+            if user.signed_in_at is not None:
+                previous = user.signed_in_at
+                if previous.tzinfo is None:
+                    previous = previous.replace(tzinfo=timezone.utc)
+                else:
+                    previous = previous.astimezone(timezone.utc)
+                previous = previous.replace(microsecond=0)
+                if created_mark <= previous:
+                    created_mark = previous + timedelta(seconds=1)
+            user.signed_in_at = created_mark
             db_session.add(user)
-            credential = self._create_access_token(user, issued_at)
+            credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
             return credential
 
