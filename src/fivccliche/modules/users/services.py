@@ -1,4 +1,3 @@
-import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 
@@ -57,10 +56,17 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
         self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 24)
         self.token_refresh_expire_hours = to_float(config.get_value("REFRESH_EXPIRATION_HOURS"), 168)
 
-    def _create_access_token(self, user: User, issued_at: datetime | None = None) -> UserCredential:
+    def _create_access_token(
+        self,
+        user: User,
+        issued_at: datetime | None = None,
+        created_at: datetime | None = None,
+    ) -> UserCredential:
         """Create an access JWT and a refresh JWT for a user."""
         if issued_at is None:
             issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+        if created_at is None:
+            created_at = issued_at
         claims = {
             "sub": user.uuid,
             "username": user.username,
@@ -77,7 +83,7 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             {
                 **claims,
                 "exp": issued_at + timedelta(hours=self.token_refresh_expire_hours),
-                "created_at": int(issued_at.timestamp()),
+                "created_at": int(created_at.timestamp()),
             },
             self.token_secret_key,
             algorithm=self.token_algorithm,
@@ -225,13 +231,20 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             created = datetime.fromtimestamp(created_at, timezone.utc)
             if user.signed_in_at is not None and user.signed_in_at > created:
                 return None
-            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
-            if user.signed_in_at is not None and issued_at <= user.signed_in_at:
-                await asyncio.sleep(1.1)
-                issued_at = datetime.now(timezone.utc).replace(microsecond=0)
-            user.signed_in_at = issued_at
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            created_mark = now
+            if user.signed_in_at is not None:
+                previous = user.signed_in_at
+                if previous.tzinfo is None:
+                    previous = previous.replace(tzinfo=timezone.utc)
+                else:
+                    previous = previous.astimezone(timezone.utc)
+                previous = previous.replace(microsecond=0)
+                if created_mark <= previous:
+                    created_mark = previous + timedelta(seconds=1)
+            user.signed_in_at = created_mark
             db_session.add(user)
-            credential = self._create_access_token(user, issued_at)
+            credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
             return credential
 
