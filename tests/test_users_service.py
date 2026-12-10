@@ -502,6 +502,53 @@ class TestSSOAuthentication:
         assert user.signed_in_at is not None
         assert user.signed_in_at.replace(tzinfo=timezone.utc) >= ahead.replace(tzinfo=timezone.utc)
 
+    async def test_sso_locale_fills_only_missing_keys(self, authenticator, session: AsyncSession):
+        """SSO locale fills absent keys and leaves a call without locale unchanged."""
+        untouched = await authenticator.create_sso_credential_async(
+            username="sso-no-locale",
+            attributes={"email": "sso-no-locale@example.com"},
+        )
+        assert untouched is not None
+        stored = await methods.get_user_async(session, username="sso-no-locale")
+        assert stored is not None
+        assert stored.preferences is None
+
+        defaults = await authenticator.create_sso_credential_async(
+            username="sso-default-locale",
+            attributes={"email": "sso-default-locale@example.com"},
+            locale=(None, None),
+        )
+        assert defaults is not None
+        default_user = await methods.get_user_async(session, username="sso-default-locale")
+        assert default_user is not None
+        assert default_user.preferences == {"language": "zh-CN", "timezone": "Asia/Shanghai"}
+
+        given = await authenticator.create_sso_credential_async(
+            username="sso-given-locale",
+            attributes={"email": "sso-given-locale@example.com"},
+            locale=("en-US", "UTC"),
+        )
+        assert given is not None
+        given_user = await methods.get_user_async(session, username="sso-given-locale")
+        assert given_user is not None
+        assert given_user.preferences == {"language": "en-US", "timezone": "UTC"}
+
+        given_user.preferences = {"language": "fr-FR", "theme": "dark"}
+        session.add(given_user)
+        await session.commit()
+        again = await authenticator.create_sso_credential_async(
+            username="sso-given-locale",
+            attributes={"email": "sso-given-locale@example.com"},
+            locale=("en-US", None),
+        )
+        assert again is not None
+        await session.refresh(given_user)
+        assert given_user.preferences == {
+            "language": "fr-FR",
+            "theme": "dark",
+            "timezone": "Asia/Shanghai",
+        }
+
 
 class TestUserAuthenticatorCaching:
     """Test cases for UserAuthenticatorImpl caching functionality."""
@@ -989,7 +1036,7 @@ class TestRefreshCredential:
     ):
         """SQLite naive signed_in_at must compare safely with aware refresh created_at."""
         import jwt
-        from datetime import datetime, timezone
+        from datetime import datetime
 
         await methods.create_user_async(
             session,

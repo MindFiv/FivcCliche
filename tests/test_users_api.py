@@ -165,7 +165,12 @@ class TestUsersAPI:
         """Test getting the current authenticated user's information with valid JWT token."""
         # Create a user with admin headers
         admin_headers = self._get_admin_headers(client)
-        preferences = {"theme": "light", "locale": "en-US"}
+        preferences = {
+            "theme": "light",
+            "locale": "en-US",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
         create_response = client.post(
             "/users/",
             json={
@@ -302,12 +307,20 @@ class TestUsersAPI:
 
         assert response.status_code == 200
         assert response.json()["full_name"] == "New Name"
-        assert response.json()["preferences"] == {"theme": "dark"}
+        assert response.json()["preferences"] == {
+            "theme": "dark",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
 
         self_response = client.get("/users/self/", headers=headers)
         assert self_response.status_code == 200
         assert self_response.json()["full_name"] == "New Name"
-        assert self_response.json()["preferences"] == {"theme": "dark"}
+        assert self_response.json()["preferences"] == {
+            "theme": "dark",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
 
     def test_clear_current_user_full_name(self, client: TestClient):
         """Test authenticated users can clear their own full name."""
@@ -337,7 +350,11 @@ class TestUsersAPI:
 
         assert response.status_code == 200
         assert response.json()["full_name"] is None
-        assert response.json()["preferences"] == {"theme": "dark"}
+        assert response.json()["preferences"] == {
+            "theme": "dark",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
 
     def test_empty_current_user_profile_update_preserves_fields(self, client: TestClient):
         """Test empty profile updates leave existing nullable fields unchanged."""
@@ -367,7 +384,11 @@ class TestUsersAPI:
 
         assert response.status_code == 200
         assert response.json()["full_name"] == "Empty Patch"
-        assert response.json()["preferences"] == {"theme": "dark"}
+        assert response.json()["preferences"] == {
+            "theme": "dark",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
 
     def test_update_current_user_preferences_requires_auth(self, client: TestClient):
         """Test updating preferences requires authentication."""
@@ -1436,3 +1457,283 @@ class TestRefreshLogin:
             json={"refresh_token": login.json()["refresh_token"]},
         )
         assert stale.status_code == 401
+
+
+class TestLoginLocaleValidation:
+    """Login rejects a bad language or timezone before authentication."""
+
+    def test_invalid_locale_is_422(self, client: TestClient):
+        language = client.post(
+            "/users/login",
+            json={"username": "admin", "password": "admin123", "language": "zh_CN"},
+        )
+        timezone = client.post(
+            "/users/login",
+            json={"username": "admin", "password": "admin123", "timezone": "Asia/Shangha"},
+        )
+        spaces = client.post(
+            "/users/login",
+            json={"username": "admin", "password": "admin123", "language": " zh-CN"},
+        )
+        both = client.post(
+            "/users/login",
+            json={
+                "username": "admin",
+                "password": "admin123",
+                "language": "zh_CN",
+                "timezone": "Not/AZone",
+            },
+        )
+        assert language.status_code == 422
+        assert timezone.status_code == 422
+        assert spaces.status_code == 422
+        assert both.status_code == 422
+        assert "language must be a tag such as zh-CN." in language.text
+        assert "timezone must be an IANA name such as Asia/Shanghai." in timezone.text
+        assert "language must be a tag such as zh-CN." in spaces.text
+        assert both.text.index("language must be a tag such as zh-CN.") < both.text.index(
+            "timezone must be an IANA name such as Asia/Shanghai."
+        )
+
+    def test_empty_locale_fields_are_absent(self):
+        from fivccliche.modules.users.schemas import UserLogin
+
+        body = UserLogin(username="admin", password="admin123", language="", timezone="")
+        assert body.language is None
+        assert body.timezone is None
+
+
+class TestLoginLocale:
+    """Password login and refresh fill missing preference locale keys."""
+
+    def _create_user(
+        self, client: TestClient, username: str, preferences: dict | None = None
+    ) -> str:
+        admin = client.post("/users/login", json={"username": "admin", "password": "admin123"})
+        created = client.post(
+            "/users/",
+            json={
+                "username": username,
+                "email": f"{username}@example.com",
+                "password": "password123",
+                "preferences": preferences,
+            },
+            headers={"Authorization": f"Bearer {admin.json()['access_token']}"},
+        )
+        assert created.status_code == 201
+        return created.json()["uuid"]
+
+    def _preferences(self, client: TestClient, username: str) -> dict | None:
+        from sqlmodel import select
+
+        from fivccliche.modules.users.models import User
+
+        async def load() -> dict | None:
+            client.async_session.expire_all()
+            result = await client.async_session.execute(
+                select(User).where(User.username == username)
+            )
+            return result.scalar_one().preferences
+
+        return client.loop.run_until_complete(load())
+
+    def test_password_login_stores_defaults(self, client: TestClient):
+        self._create_user(client, "locale-default")
+        response = client.post(
+            "/users/login",
+            json={"username": "locale-default", "password": "password123"},
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-default") == {
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
+
+    def test_password_login_stores_request_values_and_keeps_other_keys(self, client: TestClient):
+        self._create_user(client, "locale-given", {"theme": "dark"})
+        response = client.post(
+            "/users/login",
+            json={
+                "username": "locale-given",
+                "password": "password123",
+                "language": "en-US",
+                "timezone": "America/New_York",
+            },
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-given") == {
+            "theme": "dark",
+            "language": "en-US",
+            "timezone": "America/New_York",
+        }
+
+    def test_empty_strings_use_defaults(self, client: TestClient):
+        self._create_user(client, "locale-empty")
+        response = client.post(
+            "/users/login",
+            json={
+                "username": "locale-empty",
+                "password": "password123",
+                "language": "",
+                "timezone": "",
+            },
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-empty") == {
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
+
+    def test_existing_keys_are_not_overwritten(self, client: TestClient):
+        self._create_user(
+            client,
+            "locale-keep",
+            {"language": None, "timezone": "UTC", "theme": "dark"},
+        )
+        response = client.post(
+            "/users/login",
+            json={
+                "username": "locale-keep",
+                "password": "password123",
+                "language": "en-US",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-keep") == {
+            "language": None,
+            "timezone": "UTC",
+            "theme": "dark",
+        }
+
+    def test_only_missing_key_is_filled(self, client: TestClient):
+        self._create_user(client, "locale-partial", {"language": "en-US"})
+        response = client.post(
+            "/users/login",
+            json={"username": "locale-partial", "password": "password123", "language": "zh-CN"},
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-partial") == {
+            "language": "en-US",
+            "timezone": "Asia/Shanghai",
+        }
+
+    def test_failed_login_does_not_write_preferences(self, client: TestClient):
+        self._create_user(client, "locale-fail")
+        response = client.post(
+            "/users/login",
+            json={"username": "locale-fail", "password": "wrongpassword"},
+        )
+        assert response.status_code == 401
+        assert self._preferences(client, "locale-fail") is None
+
+    def test_impersonation_does_not_write_preferences(self, client: TestClient):
+        user_uuid = self._create_user(client, "locale-impersonate")
+        admin = client.post("/users/login", json={"username": "admin", "password": "admin123"})
+        response = client.get(
+            f"/users/{user_uuid}/impersonate/",
+            headers={"Authorization": f"Bearer {admin.json()['access_token']}"},
+        )
+        assert response.status_code == 200
+        assert self._preferences(client, "locale-impersonate") is None
+
+    def test_self_patch_wins_over_later_login(self, client: TestClient):
+        self._create_user(client, "locale-patch")
+        login = client.post(
+            "/users/login",
+            json={"username": "locale-patch", "password": "password123"},
+        )
+        headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+        patched = client.patch(
+            "/users/self/",
+            json={"preferences": {"language": "en-US", "timezone": "UTC", "theme": "dark"}},
+            headers=headers,
+        )
+        assert patched.status_code == 200
+        again = client.post(
+            "/users/login",
+            json={
+                "username": "locale-patch",
+                "password": "password123",
+                "language": "zh-CN",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        assert again.status_code == 200
+        assert self._preferences(client, "locale-patch") == {
+            "language": "en-US",
+            "timezone": "UTC",
+            "theme": "dark",
+        }
+
+    def test_refresh_stores_defaults_when_missing(self, client: TestClient):
+        self._create_user(client, "locale-refresh")
+        first = client.post(
+            "/users/login",
+            json={"username": "locale-refresh", "password": "password123"},
+        )
+        assert first.status_code == 200
+        assert self._preferences(client, "locale-refresh") == {
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
+        cleared = client.patch(
+            "/users/self/",
+            json={"preferences": {"theme": "dark"}},
+            headers={"Authorization": f"Bearer {first.json()['access_token']}"},
+        )
+        assert cleared.status_code == 200
+        refreshed = client.post(
+            "/users/login",
+            json={"refresh_token": first.json()["refresh_token"], "language": "", "timezone": ""},
+        )
+        assert refreshed.status_code == 200
+        assert self._preferences(client, "locale-refresh") == {
+            "theme": "dark",
+            "language": "zh-CN",
+            "timezone": "Asia/Shanghai",
+        }
+
+    def test_refresh_does_not_overwrite_existing_keys(self, client: TestClient):
+        self._create_user(client, "locale-refresh-keep", {"language": "en-US", "timezone": "UTC"})
+        first = client.post(
+            "/users/login",
+            json={"username": "locale-refresh-keep", "password": "password123"},
+        )
+        refreshed = client.post(
+            "/users/login",
+            json={
+                "refresh_token": first.json()["refresh_token"],
+                "language": "zh-CN",
+                "timezone": "Asia/Shanghai",
+            },
+        )
+        assert refreshed.status_code == 200
+        assert self._preferences(client, "locale-refresh-keep") == {
+            "language": "en-US",
+            "timezone": "UTC",
+        }
+
+
+class TestSsoLocale:
+    """SSO query validation happens before CAS and before a redirect."""
+
+    def test_invalid_language_is_422_without_redirect(self, client: TestClient):
+        response = client.get(
+            "/users/sso/login", params={"language": "zh_CN"}, follow_redirects=False
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == "language must be a tag such as zh-CN."
+        assert "location" not in {key.lower() for key in response.headers}
+
+    def test_both_invalid_locale_values_list_language_first(self, client: TestClient):
+        response = client.get(
+            "/users/sso/login",
+            params={"language": "zh_CN", "timezone": "Not/AZone"},
+            follow_redirects=False,
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == [
+            "language must be a tag such as zh-CN.",
+            "timezone must be an IANA name such as Asia/Shanghai.",
+        ]

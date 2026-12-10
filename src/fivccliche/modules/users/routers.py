@@ -76,8 +76,12 @@ async def login_user_async(
     user_login: schemas.UserLogin,
 ) -> schemas.UserLoginResponse:
     """Authenticate with a password or exchange a refresh token."""
+    locale = (user_login.language, user_login.timezone)
     if user_login.refresh_token:
-        credential = await default_auth.refresh_credential_async(user_login.refresh_token)
+        credential = await default_auth.refresh_credential_async(
+            user_login.refresh_token,
+            locale=locale,
+        )
         if not credential:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -91,7 +95,11 @@ async def login_user_async(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail="Provide username and password, or a refresh token.",
             )
-        credential = await default_auth.create_credential_async(username, password)
+        credential = await default_auth.create_credential_async(
+            username,
+            password,
+            locale=locale,
+        )
         if not credential:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
