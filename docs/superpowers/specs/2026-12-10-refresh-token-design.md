@@ -69,9 +69,11 @@ Access token claims stay `sub`, `username`, `email`, `is_superuser`, `iat`,
 and `exp`. `exp` is `now` plus `EXPIRATION_HOURS`. `expires_in` is
 `int(hours * 3600)`.
 
-Refresh token claims are those same fields plus `created_at`
-(`int(created_mark.timestamp())`). `exp` is `now` plus
-`REFRESH_EXPIRATION_HOURS`. `refresh_expires_in` is `int(hours * 3600)`.
+Refresh token claims are `sub`, `username`, `email`, `iat`, `exp`, and
+`created_at` (`int(created_mark.timestamp())`). They do not include
+`is_superuser`. `exp` is `now` plus `REFRESH_EXPIRATION_HOURS`, so an unused
+refresh token expires. `jwt.decode` rejects that expiry before any user row
+is loaded. `refresh_expires_in` is `int(hours * 3600)`.
 
 `email` is JSON `null` when the user has no email, matching the access
 token. Both tokens are signed with the authenticator's existing
@@ -152,10 +154,10 @@ Deactivating a user or changing a password does not by itself move
 
 1. Decode the JWT with the auth secret and algorithm. A bad signature or an
    expired token produces no credential.
-2. Require `created_at` to be an `int` and `sub` to be a string. Require the
-   same user claims as access-token verification: `username` is a string,
-   `is_superuser` is a bool, the `email` key is present, and `email` is
-   either a string or JSON `null`. Anything else produces no credential.
+2. Require `created_at` to be an `int` and `sub` to be a string. Require
+   `username` to be a string, the `email` key to be present, and `email` to
+   be a string or JSON `null`. Reject a payload that contains
+   `is_superuser`. Anything else produces no credential.
 3. Load the user by `sub`. A missing user or `is_active is False` produces
    no credential and does not write `signed_in_at`.
 4. When normalized `signed_in_at` is set and is later than `created_at`,

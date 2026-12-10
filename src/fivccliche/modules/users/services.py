@@ -69,21 +69,24 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             issued_at = datetime.now(timezone.utc).replace(microsecond=0)
         if created_at is None:
             created_at = issued_at
-        claims = {
+        identity = {
             "sub": user.uuid,
             "username": user.username,
             "email": None if user.email is None else str(user.email),
-            "is_superuser": user.is_superuser,
             "iat": issued_at,
         }
         access_token = jwt.encode(
-            {**claims, "exp": issued_at + timedelta(hours=self.token_expire_hours)},
+            {
+                **identity,
+                "is_superuser": user.is_superuser,
+                "exp": issued_at + timedelta(hours=self.token_expire_hours),
+            },
             self.token_secret_key,
             algorithm=self.token_algorithm,
         )
         refresh_token = jwt.encode(
             {
-                **claims,
+                **identity,
                 "exp": issued_at + timedelta(hours=self.token_refresh_expire_hours),
                 "created_at": int(created_at.timestamp()),
             },
@@ -236,15 +239,12 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
         created_at = payload.get("created_at")
         user_uuid = payload.get("sub")
         username = payload.get("username")
-        is_superuser = payload.get("is_superuser")
-        if "email" not in payload:
+        if "email" not in payload or "is_superuser" in payload:
             return None
         email = payload.get("email")
         if isinstance(created_at, bool) or not isinstance(created_at, int):
             return None
         if not isinstance(user_uuid, str) or not isinstance(username, str):
-            return None
-        if not isinstance(is_superuser, bool):
             return None
         if email is not None and not isinstance(email, str):
             return None

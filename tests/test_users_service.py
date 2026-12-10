@@ -459,12 +459,15 @@ class TestSSOAuthentication:
         assert user is not None
         assert user.signed_in_at is not None
         assert int(user.signed_in_at.timestamp()) == payload["created_at"]
+        assert "is_superuser" not in payload
+        assert payload["exp"] == int(payload["iat"]) + credential.refresh_expires_in
         access_payload = jwt.decode(
             credential.access_token,
             authenticator.token_secret_key,
             algorithms=[authenticator.token_algorithm],
         )
         assert "created_at" not in access_payload
+        assert access_payload["is_superuser"] is False
 
     async def test_sso_does_not_rewind_signed_in_at(self, authenticator, session: AsyncSession):
         """SSO must not move signed_in_at backward and revive a dead refresh token."""
@@ -1043,6 +1046,48 @@ class TestRefreshCredential:
         credential = await authenticator.create_credential_async("access-as-refresh", "password123")
         assert credential is not None
         assert await authenticator.refresh_credential_async(credential.access_token) is None
+
+    async def test_refresh_omits_superuser_and_expires(self, authenticator, session: AsyncSession):
+        """Refresh tokens expire and do not carry an admin claim."""
+        import jwt
+        from datetime import datetime, timedelta, timezone
+
+        await methods.create_user_async(
+            session,
+            username="refresh-claims",
+            email="refresh-claims@example.com",
+            password="password123",
+            is_superuser=True,
+        )
+        credential = await authenticator.create_credential_async("refresh-claims", "password123")
+        assert credential is not None
+        payload = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert "is_superuser" not in payload
+        assert payload["exp"] == int(payload["iat"]) + credential.refresh_expires_in
+        expired = jwt.encode(
+            {**payload, "exp": datetime.now(timezone.utc) - timedelta(seconds=5)},
+            authenticator.token_secret_key,
+            algorithm=authenticator.token_algorithm,
+        )
+        assert await authenticator.refresh_credential_async(expired) is None
+        with_admin_claim = jwt.encode(
+            {**payload, "is_superuser": True},
+            authenticator.token_secret_key,
+            algorithm=authenticator.token_algorithm,
+        )
+        assert await authenticator.refresh_credential_async(with_admin_claim) is None
+        refreshed = await authenticator.refresh_credential_async(credential.refresh_token)
+        assert refreshed is not None
+        access_payload = jwt.decode(
+            refreshed.access_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert access_payload["is_superuser"] is True
 
     async def test_remote_refresh_is_not_implemented(self, mock_config):
         """Remote verifiers do not exchange refresh tokens."""
