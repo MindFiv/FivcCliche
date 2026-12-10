@@ -89,6 +89,8 @@ async def login_user_async(
     return schemas.UserLoginResponse(
         access_token=credential.access_token,
         expires_in=credential.expires_in,
+        refresh_token=credential.refresh_token,
+        refresh_expires_in=credential.refresh_expires_in,
     )
 
 
@@ -297,4 +299,6 @@ async def impersonate_user_async(
     return schemas.UserLoginResponse(
         access_token=credential.access_token,
         expires_in=credential.expires_in,
+        refresh_token=credential.refresh_token,
+        refresh_expires_in=credential.refresh_expires_in,
     )

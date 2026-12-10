@@ -437,6 +437,35 @@ class TestSSOAuthentication:
         assert stored is not None
         assert stored.signed_in_at is None
 
+    async def test_sso_credential_refresh_matches_signed_in_at(
+        self, authenticator, session: AsyncSession
+    ):
+        """SSO stores signed_in_at at the refresh token created_at."""
+        import jwt
+
+        credential = await authenticator.create_sso_credential_async(
+            username="ssorefresh",
+            attributes={"email": "ssorefresh@example.com"},
+        )
+        assert credential is not None
+        assert credential.expires_in == 43200
+        assert credential.refresh_expires_in == 604800
+        payload = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        user = await methods.get_user_async(session, username="ssorefresh")
+        assert user is not None
+        assert user.signed_in_at is not None
+        assert int(user.signed_in_at.timestamp()) == payload["created_at"]
+        access_payload = jwt.decode(
+            credential.access_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )
+        assert "created_at" not in access_payload
+
 
 class TestUserAuthenticatorCaching:
     """Test cases for UserAuthenticatorImpl caching functionality."""

@@ -53,26 +53,40 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
         self.cache = query_component(component_site, ICache)
         config = query_component(component_site, IConfig)
         config = config.get_session("auth")
-        self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 12)
+        self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 24)
+        self.token_refresh_expire_hours = to_float(config.get_value("REFRESH_EXPIRATION_HOURS"), 168)
 
-    def _create_access_token(self, user: User) -> UserCredential:
-        """Create a JWT access token for a user."""
-        time_now = datetime.now(timezone.utc)
-        time_expire = time_now + timedelta(hours=self.token_expire_hours)
+    def _create_access_token(self, user: User, issued_at: datetime | None = None) -> UserCredential:
+        """Create an access JWT and a refresh JWT for a user."""
+        if issued_at is None:
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+        claims = {
+            "sub": user.uuid,
+            "username": user.username,
+            "email": None if user.email is None else str(user.email),
+            "is_superuser": user.is_superuser,
+            "iat": issued_at,
+        }
         access_token = jwt.encode(
+            {**claims, "exp": issued_at + timedelta(hours=self.token_expire_hours)},
+            self.token_secret_key,
+            algorithm=self.token_algorithm,
+        )
+        refresh_token = jwt.encode(
             {
-                "sub": user.uuid,
-                "username": user.username,
-                "email": None if user.email is None else str(user.email),
-                "is_superuser": user.is_superuser,
-                "iat": time_now,
-                "exp": time_expire,
+                **claims,
+                "exp": issued_at + timedelta(hours=self.token_refresh_expire_hours),
+                "created_at": int(issued_at.timestamp()),
             },
             self.token_secret_key,
             algorithm=self.token_algorithm,
         )
-        expires_in = int(self.token_expire_hours * 3600)  # Convert hours to seconds
-        return UserCredential(access_token=access_token, expires_in=expires_in)
+        return UserCredential(
+            access_token=access_token,
+            expires_in=int(self.token_expire_hours * 3600),
+            refresh_token=refresh_token,
+            refresh_expires_in=int(self.token_refresh_expire_hours * 3600),
+        )
 
     async def verify_credential_async(self, access_token: str, **kwargs) -> IUser | None:
         """Decode the token, and confirm superuser claims against the user table."""
@@ -126,9 +140,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
                 user = None
             if not user:
                 return None
-            user.signed_in_at = datetime.now(timezone.utc)
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+            user.signed_in_at = issued_at
             db_session.add(user)
-            credential = self._create_access_token(user)
+            credential = self._create_access_token(user, issued_at)
             await db_session.commit()
             return credential
 
@@ -166,9 +181,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
 
             if not user or not user.is_active:
                 return None
-            user.signed_in_at = datetime.now(timezone.utc)
+            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
+            user.signed_in_at = issued_at
             db_session.add(user)
-            credential = self._create_access_token(user)
+            credential = self._create_access_token(user, issued_at)
             await db_session.commit()
             return credential
 

@@ -477,6 +477,28 @@ class TestUsersAPI:
         assert data["expires_in"] > 0
         assert len(data["access_token"]) > 0
 
+    def test_login_returns_refresh_token_with_default_lifetimes(self, client: TestClient):
+        """Default access lifetime is one day and refresh lifetime is seven days."""
+        admin_headers = self._get_admin_headers(client)
+        client.post(
+            "/users/",
+            json={
+                "username": "refreshuser",
+                "email": "refresh@example.com",
+                "password": "password123",
+            },
+            headers=admin_headers,
+        )
+        response = client.post(
+            "/users/login",
+            json={"username": "refreshuser", "password": "password123"},
+        )
+        assert response.status_code == 200
+        data = response.json()
+        assert data["expires_in"] == 86400
+        assert data["refresh_expires_in"] == 604800
+        assert len(data["refresh_token"]) > 0
+
     def test_login_wrong_password(self, client: TestClient):
         """Test login with wrong password."""
         client.post(

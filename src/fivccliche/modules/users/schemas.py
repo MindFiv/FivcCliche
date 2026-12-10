@@ -83,3 +83,5 @@ class UserLoginResponse(BaseModel):
     # user: UserRead = Field(..., description="Authenticated user data")
     access_token: str = Field(..., description="JWT access token")
     expires_in: int = Field(..., description="Token expiration time in seconds")
+    refresh_token: str = Field(..., description="JWT refresh token")
+    refresh_expires_in: int = Field(..., description="Refresh token lifetime in seconds")

@@ -9,6 +9,8 @@ class UserCredential(BaseModel):
 
     access_token: str = Field(..., description="Access token")
     expires_in: int = Field(..., description="Token expiration time in seconds")
+    refresh_token: str = Field(..., description="JWT refresh token")
+    refresh_expires_in: int = Field(..., description="Refresh token lifetime in seconds")
 
 
 class IUser(IComponent):
