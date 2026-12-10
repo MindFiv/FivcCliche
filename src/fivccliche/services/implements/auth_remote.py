@@ -88,6 +88,9 @@ class RemoteUserAuthenticatorImpl(IUserAuthenticator):
         except jwt.InvalidTokenError:
             return None
 
+        if "created_at" in payload:
+            return None
+
         user_uuid = payload.get("sub")
         username = payload.get("username")
         is_superuser = payload.get("is_superuser")

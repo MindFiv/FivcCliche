@@ -787,3 +787,17 @@ class TestUserAuthenticatorCaching:
             algorithm=authenticator.token_algorithm,
         )
         assert await remote.verify_credential_async(expired) is None
+
+
+class TestTokenVerification(TestUserAuthenticatorCaching):
+    async def test_refresh_token_is_not_an_access_token(self, authenticator, session: AsyncSession):
+        """A refresh JWT cannot authorize a Bearer request."""
+        user = await methods.create_user_async(
+            session,
+            username="bearerrefresh",
+            email="bearerrefresh@example.com",
+            password="password123",
+        )
+        credential = authenticator._create_access_token(user)
+        assert await authenticator.verify_credential_async(credential.access_token) is not None
+        assert await authenticator.verify_credential_async(credential.refresh_token) is None
