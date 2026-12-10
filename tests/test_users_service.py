@@ -466,6 +466,39 @@ class TestSSOAuthentication:
         )
         assert "created_at" not in access_payload
 
+    async def test_sso_does_not_rewind_signed_in_at(self, authenticator, session: AsyncSession):
+        """SSO must not move signed_in_at backward and revive a dead refresh token."""
+        from datetime import datetime, timedelta, timezone
+
+        await methods.create_user_async(
+            session,
+            username="ssorewind",
+            email="ssorewind@example.com",
+            password=None,
+        )
+        first = await authenticator.create_credential_async("ssorewind", "", ignore_password=True)
+        assert first is not None
+        second = await authenticator.refresh_credential_async(first.refresh_token)
+        assert second is not None
+        assert await authenticator.refresh_credential_async(first.refresh_token) is None
+
+        user = await methods.get_user_async(session, username="ssorewind")
+        assert user is not None
+        ahead = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=30)
+        user.signed_in_at = ahead
+        session.add(user)
+        await session.commit()
+
+        sso = await authenticator.create_sso_credential_async(
+            username="ssorewind",
+            attributes={"email": "ssorewind@example.com"},
+        )
+        assert sso is not None
+        assert await authenticator.refresh_credential_async(first.refresh_token) is None
+        await session.refresh(user)
+        assert user.signed_in_at is not None
+        assert user.signed_in_at.replace(tzinfo=timezone.utc) >= ahead.replace(tzinfo=timezone.utc)
+
 
 class TestUserAuthenticatorCaching:
     """Test cases for UserAuthenticatorImpl caching functionality."""
@@ -913,11 +946,14 @@ class TestRefreshCredential:
         assert third is not None
         user = await methods.get_user_async(session, username="rotuser")
         assert user is not None
-        assert int(user.signed_in_at.timestamp()) == jwt.decode(
-            third.refresh_token,
-            authenticator.token_secret_key,
-            algorithms=[authenticator.token_algorithm],
-        )["created_at"]
+        assert (
+            int(user.signed_in_at.timestamp())
+            == jwt.decode(
+                third.refresh_token,
+                authenticator.token_secret_key,
+                algorithms=[authenticator.token_algorithm],
+            )["created_at"]
+        )
 
         issued = jwt.decode(
             third.refresh_token,
@@ -945,6 +981,35 @@ class TestRefreshCredential:
         await session.refresh(user)
         assert user.signed_in_at == kept
 
+    async def test_refresh_accepts_naive_signed_in_at_equal_created_at(
+        self, authenticator, session: AsyncSession
+    ):
+        """SQLite naive signed_in_at must compare safely with aware refresh created_at."""
+        import jwt
+        from datetime import datetime, timezone
+
+        await methods.create_user_async(
+            session,
+            username="naive-signed-in",
+            email="naive@example.com",
+            password="password123",
+        )
+        credential = await authenticator.create_credential_async("naive-signed-in", "password123")
+        assert credential is not None
+        created_at = jwt.decode(
+            credential.refresh_token,
+            authenticator.token_secret_key,
+            algorithms=[authenticator.token_algorithm],
+        )["created_at"]
+        user = await methods.get_user_async(session, username="naive-signed-in")
+        assert user is not None
+        user.signed_in_at = datetime.utcfromtimestamp(created_at)
+        session.add(user)
+        await session.commit()
+
+        refreshed = await authenticator.refresh_credential_async(credential.refresh_token)
+        assert refreshed is not None
+
     async def test_refresh_inactive_user_does_not_write_signed_in_at(
         self, authenticator, session: AsyncSession
     ):
@@ -955,9 +1020,7 @@ class TestRefreshCredential:
             email="inactive-refresh@example.com",
             password="password123",
         )
-        credential = await authenticator.create_credential_async(
-            "inactive-refresh", "password123"
-        )
+        credential = await authenticator.create_credential_async("inactive-refresh", "password123")
         assert credential is not None
         user = await methods.get_user_async(session, username="inactive-refresh")
         assert user is not None
@@ -977,9 +1040,7 @@ class TestRefreshCredential:
             email="access-as-refresh@example.com",
             password="password123",
         )
-        credential = await authenticator.create_credential_async(
-            "access-as-refresh", "password123"
-        )
+        credential = await authenticator.create_credential_async("access-as-refresh", "password123")
         assert credential is not None
         assert await authenticator.refresh_credential_async(credential.access_token) is None
 

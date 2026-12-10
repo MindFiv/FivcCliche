@@ -84,9 +84,7 @@ class UserLogin(BaseModel):
         has_username = bool(self.username)
         has_password = bool(self.password)
         if has_refresh and (has_username or has_password):
-            raise ValueError(
-                "Provide either username and password or a refresh token, not both."
-            )
+            raise ValueError("Provide either username and password or a refresh token, not both.")
         if has_refresh or (has_username and has_password):
             return self
         raise ValueError("Provide username and password, or a refresh token.")

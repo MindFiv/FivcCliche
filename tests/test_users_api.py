@@ -1261,9 +1261,7 @@ class TestRefreshLogin:
             headers={"Authorization": f"Bearer {admin.json()['access_token']}"},
         )
 
-    def test_login_refresh_rotates_and_password_login_invalidates(
-        self, client: TestClient
-    ):
+    def test_login_refresh_rotates_and_password_login_invalidates(self, client: TestClient):
         """Refresh rotates the token. A later password login kills the previous one."""
         self._create_user(client, "httprefresh")
         first = client.post(
@@ -1330,9 +1328,7 @@ class TestRefreshLogin:
         assert mixed.status_code == 422
         assert "Provide username and password, or a refresh token." in empty.text
         assert "Provide username and password, or a refresh token." in username_only.text
-        assert (
-            "Provide either username and password or a refresh token, not both." in mixed.text
-        )
+        assert "Provide either username and password or a refresh token, not both." in mixed.text
 
     def test_signed_in_at_after_created_at_rejects_refresh(self, client: TestClient):
         """A later signed_in_at kills the refresh token. An equal one does not."""

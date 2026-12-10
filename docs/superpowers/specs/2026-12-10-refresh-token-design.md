@@ -45,9 +45,8 @@ every later login and every successful refresh.
 | Access token lifetime | `EXPIRATION_HOURS`, default **24** (was 12) |
 | Refresh token lifetime | `REFRESH_EXPIRATION_HOURS`, default **168** |
 | Storage | None. Validity is the signature, `exp`, and `signed_in_at` |
-| Invalid when | `signed_in_at > created_at` |
-| Equal timestamps | Still valid |
-| Clock unit | One second. `signed_in_at` and `created_at` share one truncated timestamp |
+| Invalid when | Normalized `signed_in_at > created_at` |
+| Clock unit | One second. Truncate to UTC; drop microseconds before compare or store |
 | Login route | `POST /api/users/login/` for both password login and refresh |
 | Body rule | Exactly one credential. Otherwise 422 |
 | Refresh failure | 401, detail `Invalid refresh token` |
@@ -56,17 +55,23 @@ every later login and every successful refresh.
 
 ## Tokens
 
-One `issued_at` is taken from `datetime.now(timezone.utc)` and truncated to
-the second. That value is written to `user.signed_in_at` and used as `iat`
-for both JWTs and as `created_at` for the refresh JWT.
+Each sign-in takes `now` from `datetime.now(timezone.utc)` truncated to the
+second (microseconds zeroed). `iat` and access/refresh `exp` use `now`.
+`created_at` on the refresh JWT and `user.signed_in_at` share a
+`created_mark` that starts as `now`. When the user already has
+`signed_in_at`, normalize it to aware UTC with microseconds zeroed (naive
+values get `timezone.utc`; aware values use `astimezone`). If `created_mark`
+is not later than that normalized prior value, set
+`created_mark = prior + 1 second`. Password login, SSO, impersonation, and
+refresh all follow this rule via `_sign_in_marks`.
 
 Access token claims stay `sub`, `username`, `email`, `is_superuser`, `iat`,
-and `exp`. `exp` is `issued_at` plus `EXPIRATION_HOURS`. `expires_in` is
+and `exp`. `exp` is `now` plus `EXPIRATION_HOURS`. `expires_in` is
 `int(hours * 3600)`.
 
-Refresh token claims are those same fields plus `created_at`. `exp` is
-`issued_at` plus `REFRESH_EXPIRATION_HOURS`. `refresh_expires_in` is
-`int(hours * 3600)`.
+Refresh token claims are those same fields plus `created_at`
+(`int(created_mark.timestamp())`). `exp` is `now` plus
+`REFRESH_EXPIRATION_HOURS`. `refresh_expires_in` is `int(hours * 3600)`.
 
 `email` is JSON `null` when the user has no email, matching the access
 token. Both tokens are signed with the authenticator's existing
@@ -111,19 +116,19 @@ returned credential includes both tokens.
 
 ## When `signed_in_at` moves
 
-These paths set `signed_in_at` to the refresh token's `created_at`:
+These paths call `_sign_in_marks`, which writes `created_mark` to
+`signed_in_at` and puts the same value on the new refresh token's
+`created_at`:
 
 - Password login (`create_credential_async`)
 - SSO (`create_sso_credential_async`)
 - Impersonation, because it calls `create_credential_async`
 - A successful refresh
 
-Any refresh token whose `created_at` is strictly earlier than the stored
-`signed_in_at` is dead. The token just issued stays valid because the two
-values are equal.
-
-Two issuances in the same second share that second, so the later one does
-not invalidate the earlier one.
+Any refresh token whose `created_at` is strictly earlier than normalized
+stored `signed_in_at` is dead. A new sign-in never moves `signed_in_at`
+backward; if the clock is still on or before the prior mark, `created_mark`
+advances by one second so used refresh tokens stay dead.
 
 SSO still returns only a redirect. The new refresh token is discarded with
 the credential, and the `signed_in_at` write invalidates refresh tokens the
@@ -153,12 +158,12 @@ Deactivating a user or changing a password does not by itself move
    either a string or JSON `null`. Anything else produces no credential.
 3. Load the user by `sub`. A missing user or `is_active is False` produces
    no credential and does not write `signed_in_at`.
-4. When `signed_in_at` is set and is later than `created_at`, produce no
-   credential and do not write. A null `signed_in_at` does not fail this
-   comparison.
-5. Set `signed_in_at` to a new second-truncated `issued_at`. Issue both
-   JWTs from the current user row, so `username`, `email`, and
-   `is_superuser` match the database at refresh time.
+4. When normalized `signed_in_at` is set and is later than `created_at`,
+   produce no credential and do not write. A null `signed_in_at` does not
+   fail this comparison.
+5. Call `_sign_in_marks` with the token's `created_at` so `signed_in_at`
+   advances and both JWTs are issued from the current user row (`username`,
+   `email`, and `is_superuser` match the database at refresh time).
 6. Commit, then return the credential. A failed commit does not return a
    credential.
 
@@ -213,8 +218,8 @@ API tests in `tests/test_users_api.py`:
 - `POST /users/login/` with that refresh token returns a new pair. The old
   refresh token then returns 401. The new one can be exchanged again.
 - A second password login makes the previous refresh token return 401.
-- Setting `signed_in_at` to a time after `created_at` makes that refresh
-  token return 401. Setting it equal to `created_at` leaves it valid.
+- Setting normalized `signed_in_at` to a time after `created_at` makes that
+  refresh token return 401.
 - An inactive user's refresh token returns 401 and leaves `signed_in_at`
   unchanged.
 - The access token authorizes a Bearer request. The refresh token does not.

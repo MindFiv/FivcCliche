@@ -54,7 +54,9 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
         config = query_component(component_site, IConfig)
         config = config.get_session("auth")
         self.token_expire_hours = to_float(config.get_value("EXPIRATION_HOURS"), 24)
-        self.token_refresh_expire_hours = to_float(config.get_value("REFRESH_EXPIRATION_HOURS"), 168)
+        self.token_refresh_expire_hours = to_float(
+            config.get_value("REFRESH_EXPIRATION_HOURS"), 168
+        )
 
     def _create_access_token(
         self,
@@ -94,6 +96,27 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             refresh_token=refresh_token,
             refresh_expires_in=int(self.token_refresh_expire_hours * 3600),
         )
+
+    def _sign_in_marks(
+        self, user: User, *, refresh_created_at: datetime | None = None
+    ) -> tuple[datetime, datetime] | None:
+        """Truncate now to UTC seconds, bump past prior signed_in_at, store on user."""
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        previous: datetime | None = None
+        if user.signed_in_at is not None:
+            previous = user.signed_in_at
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=timezone.utc)
+            else:
+                previous = previous.astimezone(timezone.utc)
+            previous = previous.replace(microsecond=0)
+            if refresh_created_at is not None and previous > refresh_created_at:
+                return None
+        created_mark = now
+        if previous is not None and created_mark <= previous:
+            created_mark = previous + timedelta(seconds=1)
+        user.signed_in_at = created_mark
+        return now, created_mark
 
     async def verify_credential_async(self, access_token: str, **kwargs) -> IUser | None:
         """Decode the token, and confirm superuser claims against the user table."""
@@ -147,18 +170,9 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
                 user = None
             if not user:
                 return None
-            now = datetime.now(timezone.utc).replace(microsecond=0)
-            created_mark = now
-            if user.signed_in_at is not None:
-                previous = user.signed_in_at
-                if previous.tzinfo is None:
-                    previous = previous.replace(tzinfo=timezone.utc)
-                else:
-                    previous = previous.astimezone(timezone.utc)
-                previous = previous.replace(microsecond=0)
-                if created_mark <= previous:
-                    created_mark = previous + timedelta(seconds=1)
-            user.signed_in_at = created_mark
+            marks = self._sign_in_marks(user)
+            assert marks is not None
+            now, created_mark = marks
             db_session.add(user)
             credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
@@ -198,10 +212,11 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
 
             if not user or not user.is_active:
                 return None
-            issued_at = datetime.now(timezone.utc).replace(microsecond=0)
-            user.signed_in_at = issued_at
+            marks = self._sign_in_marks(user)
+            assert marks is not None
+            now, created_mark = marks
             db_session.add(user)
-            credential = self._create_access_token(user, issued_at)
+            credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
             return credential
 
@@ -239,20 +254,10 @@ class UserAuthenticatorImpl(RemoteUserAuthenticatorImpl):
             if user is None or not user.is_active:
                 return None
             created = datetime.fromtimestamp(created_at, timezone.utc)
-            if user.signed_in_at is not None and user.signed_in_at > created:
+            marks = self._sign_in_marks(user, refresh_created_at=created)
+            if marks is None:
                 return None
-            now = datetime.now(timezone.utc).replace(microsecond=0)
-            created_mark = now
-            if user.signed_in_at is not None:
-                previous = user.signed_in_at
-                if previous.tzinfo is None:
-                    previous = previous.replace(tzinfo=timezone.utc)
-                else:
-                    previous = previous.astimezone(timezone.utc)
-                previous = previous.replace(microsecond=0)
-                if created_mark <= previous:
-                    created_mark = previous + timedelta(seconds=1)
-            user.signed_in_at = created_mark
+            now, created_mark = marks
             db_session.add(user)
             credential = self._create_access_token(user, now, created_mark)
             await db_session.commit()
