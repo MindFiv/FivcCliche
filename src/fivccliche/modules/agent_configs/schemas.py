@@ -1,10 +1,16 @@
 __all__ = [
+    "GeneratedImage",
+    "ImageGenerateRequest",
+    "ImageRequest",
+    "ImageResult",
     "UserASRCreateSchema",
     "UserASRProbeRequest",
     "UserASRSchema",
     "UserAgentSchema",
     "UserEmbeddingCreateSchema",
     "UserEmbeddingSchema",
+    "UserImageCreateSchema",
+    "UserImageSchema",
     "UserLLMCreateSchema",
     "UserLLMSchema",
     "UserQuestionSchema",
@@ -16,7 +22,7 @@ __all__ = [
 ]
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -265,3 +271,58 @@ class UserTTSCreateSchema(UserTTSSchema):
     """Request body for creating a TTS config."""
 
     api_key: str = Field(..., max_length=STRING_MAX_LENGTH, exclude=True)
+
+
+# Reserve space for /{file_uuid} in StorageFile.object_key (512 characters).
+ImagePrefix = Annotated[
+    str,
+    Field(
+        max_length=475, pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)*$"
+    ),
+]
+
+
+class UserImageSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str = Field(min_length=1, max_length=ID_MAX_LENGTH)
+    description: str | None = Field(default=None, max_length=DESCRIPTION_MAX_LENGTH)
+    model: str = Field(min_length=1, max_length=STRING_MAX_LENGTH)
+    model_type: str = Field(default="openai", min_length=1, max_length=64)
+    base_url: str | None = Field(default=None, max_length=STRING_MAX_LENGTH)
+    api_key: str | None = Field(
+        default=None, max_length=STRING_MAX_LENGTH, exclude=True, repr=False
+    )
+    key_prefix: ImagePrefix = "images"
+    extra: dict[str, object] = Field(default={})
+    uuid: str | None = None
+    user_uuid: str | None = None
+    updated_at: datetime | None = None
+    updated_user_uuid: str | None = None
+
+
+class UserImageCreateSchema(UserImageSchema):
+    api_key: str = Field(max_length=STRING_MAX_LENGTH, exclude=True, repr=False)
+
+
+class ImageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    prompt: str = Field(min_length=1, max_length=4096)
+    aspect_ratio: str = Field(default="1:1", pattern=r"^[1-9][0-9]?:[1-9][0-9]?$")
+    count: int = Field(default=1, ge=1, le=4)
+    key_prefix: ImagePrefix | None = None
+
+
+class ImageGenerateRequest(ImageRequest):
+    image_id: str = Field(default="default", min_length=1, max_length=ID_MAX_LENGTH)
+
+
+class GeneratedImage(BaseModel):
+    file_uuid: str
+    content_type: str
+    width: int
+    height: int
+
+
+class ImageResult(BaseModel):
+    type: Literal["image"] = "image"
+    images: list[GeneratedImage]

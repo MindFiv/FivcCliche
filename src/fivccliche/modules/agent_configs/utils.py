@@ -10,6 +10,7 @@ from sqlmodel import SQLModel, col, select
 from fivccliche.utils.filters import FilterSet
 
 from . import models, schemas
+from .filters import UserScopedReadableFilterSet
 
 TConfig = TypeVar("TConfig", bound=SQLModel)
 
@@ -435,3 +436,17 @@ async def update_skill_config_async(
     config.updated_user_uuid = updated_user_uuid
     session.add(config)
     return config
+
+
+async def resolve_image_config_async(
+    session: AsyncSession, user_uuid: str, *, image_id: str, config_uuid: str | None
+) -> models.UserImage | None:
+    """Probes pin a UUID; normal calls prefer a personal ID over the shared default."""
+    filters = UserScopedReadableFilterSet(models.UserImage.user_uuid, user_uuid, is_superuser=False)
+    if config_uuid is not None:
+        return await get_user_scoped_async(
+            session, models.UserImage, filters=filters, config_uuid=config_uuid
+        )
+    statement = filters.filter(select(models.UserImage).where(models.UserImage.id == image_id))
+    statement = statement.order_by(col(models.UserImage.user_uuid).is_(None)).limit(1)
+    return (await session.execute(statement)).scalar_one_or_none()

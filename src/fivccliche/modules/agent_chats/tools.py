@@ -2,6 +2,9 @@ import base64
 import json
 
 from fivccliche.modules.agent_configs.filters import UserScopedReadableFilterSet
+from fivccliche.utils.images import generate_images_async
+from fivccliche.modules.agent_configs.schemas import ImageGenerateRequest
+from fivccliche.utils import deps
 from fivccliche.modules.agent_configs.models import UserASR
 from fivccliche.modules.agent_configs.utils import get_user_scoped_async
 from fivcplayground.speeches import SpeechRecognizeOption
@@ -81,3 +84,38 @@ class SpeechTranscribe:
                 elif event.type == "error":
                     raise ValueError(event.message or "Speech recognition failed")
         return json.dumps({"text": text, "language": detected_language})
+
+
+class ImageGenerate:
+    """Generate private images from a text prompt and return stored file references.
+
+    Args:
+        prompt: Description of the desired image.
+        aspect_ratio: Requested ratio, e.g. 1:1, 3:2 or 2:3.
+        count: Number of images (1 to 4).
+        key_prefix: Optional relative subdirectory under the caller's storage root.
+    """
+
+    def __init__(self, **context):
+        self.user_uuid = context.get("user_uuid")
+        self.image_id = context.get("image_id") or "default"
+
+    async def __call__(
+        self, prompt: str, aspect_ratio: str = "1:1", count: int = 1, key_prefix: str | None = None
+    ) -> str:
+        if not self.user_uuid:
+            raise ValueError("No user_uuid specified")
+        request = ImageGenerateRequest(
+            image_id=self.image_id,
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            count=count,
+            key_prefix=key_prefix,
+        )
+        result = await generate_images_async(
+            self.user_uuid,
+            request,
+            await deps.get_storage_provider_async(),
+            image_id=request.image_id,
+        )
+        return result.model_dump_json()

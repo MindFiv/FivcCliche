@@ -25,6 +25,7 @@ from fivccliche.modules.agent_configs.models import (  # noqa: F401
     UserAgent,
     UserASR,
     UserEmbedding,
+    UserImage,
     UserLLM,
     UserQuestion,
     UserSkill,
