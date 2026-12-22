@@ -526,6 +526,8 @@ class ModuleImpl(IModule):
         logger.info("agent_configs module mounted")
         app.include_router(routers.router_embeddings, **kwargs)
         app.include_router(routers.router_models, **kwargs)
+        app.include_router(routers.router_image_configs, **kwargs)
+        app.include_router(routers.router_images, **kwargs)
         app.include_router(routers.router_asrs, **kwargs)
         app.include_router(routers.router_tts, **kwargs)
         app.include_router(routers.router_agents, **kwargs)

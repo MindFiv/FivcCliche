@@ -30,8 +30,10 @@ from fivccliche.utils.deps import (
     get_db_session_async,
     get_speech_provider_async,
 )
-from fivccliche.utils import deps
+from fivccliche.utils import deps, images
 from fivccliche.utils.schemas import PaginatedResponse
+
+from fivccliche.services.interfaces.storages import IStorageProvider
 
 from . import models, schemas, utils
 from .filters import QuestionFilterSet, UserScopedEditableFilterSet, UserScopedReadableFilterSet
@@ -1679,3 +1681,193 @@ async def delete_question_config_async(
         )
     await session.delete(config)
     await session.commit()
+
+
+# Image configs and standalone generation
+router_image_configs = APIRouter(prefix="/configs/images", tags=["image_configs"])
+
+
+@router_image_configs.post(
+    "/",
+    summary="Create a new image config for the authenticated user.",
+    response_model=schemas.UserImageSchema,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="create_image_config",
+)
+async def create_image_config_async(
+    config_create: schemas.UserImageCreateSchema,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    owner_uuid = None if user.is_superuser else user.uuid
+    if await utils.config_id_exists_async(session, models.UserImage, config_create.id, owner_uuid):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Image config '{config_create.id}' already exists",
+        )
+    config = models.UserImage(
+        **config_create.model_dump(
+            exclude={"uuid", "user_uuid", "updated_user_uuid", "updated_at"}
+        ),
+        api_key=config_create.api_key,
+        user_uuid=owner_uuid,
+        updated_user_uuid=user.uuid,
+    )
+    session.add(config)
+    await session.commit()
+    await session.refresh(config)
+    return config.to_schema()
+
+
+@router_image_configs.get(
+    "/",
+    summary="List all image configs for the authenticated user.",
+    response_model=PaginatedResponse[schemas.UserImageSchema],
+    operation_id="list_image_configs",
+)
+async def list_image_configs_async(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
+    is_global: bool | None = Query(None),
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+) -> PaginatedResponse:
+    filters = UserScopedReadableFilterSet(models.UserImage.user_uuid, user.uuid, is_superuser=False)
+    filters.parse(is_global=is_global)
+    configs = await utils.list_user_scoped_async(
+        session, models.UserImage, filters=filters, skip=skip, limit=limit
+    )
+    total = await utils.count_user_scoped_async(session, models.UserImage, filters=filters)
+    return PaginatedResponse(
+        total=total,
+        results=[config.to_schema() for config in configs],
+    )
+
+
+@router_image_configs.get(
+    "/{config_uuid}/",
+    summary="Get an image config by ID for the authenticated user.",
+    response_model=schemas.UserImageSchema,
+    operation_id="get_image_config",
+)
+async def get_image_config_async(
+    config_uuid: str,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    filters = UserScopedReadableFilterSet(
+        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserImage, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+    return config.to_schema()
+
+
+@router_image_configs.patch(
+    "/{config_uuid}/",
+    summary="Update an image config by ID for the authenticated user.",
+    response_model=schemas.UserImageSchema,
+    operation_id="update_image_config",
+)
+async def update_image_config_async(
+    config_uuid: str,
+    config_update: create_partial_model(schemas.UserImageSchema),  # type: ignore[valid-type]
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    filters = UserScopedEditableFilterSet(
+        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserImage, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+    changes = config_update.model_dump(
+        exclude_unset=True, exclude={"uuid", "user_uuid", "updated_user_uuid", "updated_at"}
+    )
+    if any(
+        value is None and key not in {"description", "base_url"} for key, value in changes.items()
+    ):
+        raise HTTPException(422, "Required image config fields cannot be null")
+    if (
+        "id" in changes
+        and changes["id"] != config.id
+        and await utils.config_id_exists_async(
+            session, models.UserImage, changes["id"], config.user_uuid
+        )
+    ):
+        raise HTTPException(409, "Image config ID already exists")
+    for key, value in changes.items():
+        setattr(config, key, value)
+    if config_update.api_key is not None:
+        config.api_key = config_update.api_key
+    config.updated_at = datetime.now(timezone.utc)
+    config.updated_user_uuid = user.uuid
+    await session.commit()
+    await session.refresh(config)
+    return config.to_schema()
+
+
+@router_image_configs.delete(
+    "/{config_uuid}/",
+    summary="Delete an image config by ID for the authenticated user.",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="delete_image_config",
+)
+async def delete_image_config_async(
+    config_uuid: str,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+) -> None:
+    filters = UserScopedEditableFilterSet(
+        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserImage, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+    await session.delete(config)
+    await session.commit()
+
+
+router_images = APIRouter(prefix="/images", tags=["images"])
+
+
+@router_images.post("/generations/", operation_id="generate_images")
+async def generate_images_async(
+    request: schemas.ImageGenerateRequest,
+    user: IUser = Depends(get_authenticated_user_async),
+    storage: IStorageProvider | None = Depends(deps.get_storage_provider_async),
+) -> responses.StreamingResponse:
+    """Stream generation progress and persist completed images to user storage."""
+
+    async def events():
+        async for event in images.stream_images_async(
+            user.uuid, request, storage, image_id=request.image_id
+        ):
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    return responses.StreamingResponse(events(), media_type="text/event-stream")
+
+
+@router_image_configs.post("/{config_uuid}/probe/", operation_id="probe_image_config")
+async def probe_image_config_async(
+    config_uuid: str,
+    request: schemas.ImageRequest,
+    user: IUser = Depends(get_authenticated_user_async),
+    storage: IStorageProvider | None = Depends(deps.get_storage_provider_async),
+) -> responses.StreamingResponse:
+    """Stream a probe and persist completed images to user storage."""
+
+    async def events():
+        async for event in images.stream_images_async(
+            user.uuid, request, storage, config_uuid=config_uuid
+        ):
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+    return responses.StreamingResponse(events(), media_type="text/event-stream")

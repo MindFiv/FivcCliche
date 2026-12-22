@@ -624,3 +624,29 @@ class UserQuestion(SQLModel, table=True):
             updated_at=self.updated_at,
             updated_user_uuid=self.updated_user_uuid,
         )
+
+
+class UserImage(SQLModel, table=True):
+    """Named text-to-image configuration (personal or shared)."""
+
+    __tablename__ = "user_image"
+    __table_args__ = (Index("ix_user_image_id_user_uuid", "id", "user_uuid", unique=True),)
+
+    uuid: str = Field(default_factory=lambda: str(uuid4()), primary_key=True, max_length=36)
+    id: str = Field(max_length=36, index=True)
+    description: str | None = Field(default=None, max_length=1024)
+    model: str = Field(max_length=255)
+    model_type: str = Field(default="openai", max_length=64)
+    base_url: str | None = Field(default=None, max_length=255)
+    api_key: str = Field(max_length=255, repr=False)
+    key_prefix: str = Field(default="images", max_length=475)
+    extra: dict[str, Any] = Field(default_factory=dict, sa_type=JSON)
+    user_uuid: str | None = Field(default=None, foreign_key="user.uuid")
+    updated_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+        default_factory=lambda: datetime.now(timezone.utc),
+    )
+    updated_user_uuid: str | None = Field(default=None, foreign_key="user.uuid")
+
+    def to_schema(self) -> schemas.UserImageSchema:
+        return schemas.UserImageSchema.model_validate(self)

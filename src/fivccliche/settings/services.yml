@@ -40,6 +40,17 @@
 
   class: fivccliche.modules.agent_chats.UserChatRunProviderImpl
 
+# images ----------------------------------------------
+- entries:
+    - interface: fivccliche.services.interfaces.agent_images.IImageProvider
+      name: openai
+  class: fivccliche.services.implements.agent_images.openai.OpenAIImageProvider
+
+- entries:
+    - interface: fivccliche.services.interfaces.agent_images.IImageProvider
+      name: dashscope
+  class: fivccliche.services.implements.agent_images.dashscope.DashScopeImageProvider
+
 # speech ----------------------------------------------
 - entries:
     - interface: fivccliche.services.interfaces.agent_speeches.ISpeechProvider

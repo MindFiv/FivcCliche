@@ -15,6 +15,7 @@ from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
 from fivccliche.services.interfaces.storages import IStorageProvider
 from fivccliche.services.interfaces.db import IDatabase
 from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
+from fivccliche.services.interfaces.agent_images import IImageProvider
 from fivccliche.services.interfaces.agent_speeches import ISpeechProvider
 from fivccliche.services.implements import service_site
 from fivccliche.utils.types import UNSET, UnsetType
@@ -298,4 +299,12 @@ async def get_speech_provider_async(name: str = "dashscope") -> ISpeechProvider 
     return cast(
         "ISpeechProvider | None",
         query_component(cast(IComponentSite, service_site), ISpeechProvider, name=name),
+    )
+
+
+async def get_image_provider_async(name: str) -> IImageProvider | None:
+    """Resolve the named image adapter registered in services.yml."""
+    return cast(
+        "IImageProvider | None",
+        query_component(cast(IComponentSite, service_site), IImageProvider, name=name),
     )
