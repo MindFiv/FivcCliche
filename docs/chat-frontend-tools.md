@@ -23,7 +23,7 @@ Shared envelope (text WS):
 2. Client `{"type":"register_tools","payload":{"tools":[{name,description,parameters}]}}` (list may be empty)
 3. Server `{"type":"tools_ready","payload":{"tools":[...],"warnings":[...]}}`
 4. Client `{"type":"user_message","payload":{"query":"..."}}`
-5. Server streams `{"event":"start|stream|tool|finish|error","info":...}` (same shape as SSE JSON payloads).
+5. Server streams `{"event":"start|stream|tool|finish|error","info":...}` (same shape as SSE JSON payloads). `start` / `tool` / `finish` `info` includes `query`, `reply`, `tool_calls`, and `mutters`.
    During streaming the server keeps reading the socket for client `tool_result` frames
    (other inbound types are ignored while a tool call is pending, otherwise the
    connection fails with `invalid_message`).

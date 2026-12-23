@@ -116,6 +116,11 @@ class UserChatMessage(SQLModel, table=True):
         max_length=1024,
         description="Tool calls (agent response).",
     )
+    mutters: list | None = Field(
+        sa_type=JSON,
+        default=None,
+        description="Intermediate assistant texts and tool call ids before the last-round reply.",
+    )
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(
@@ -148,5 +153,6 @@ class UserChatMessage(SQLModel, table=True):
             query=self.query,
             reply=self.reply,
             tool_calls=self.tool_calls or {},  # Default to empty dict if None
+            mutters=self.mutters,
             is_memorized=self.is_memorized,
         )

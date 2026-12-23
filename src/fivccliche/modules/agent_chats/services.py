@@ -158,6 +158,11 @@ class UserChatRepositoryImpl(UserChatRepository):
                     tool_calls={
                         k: v.model_dump(mode="json") for k, v in agent_run.tool_calls.items()
                     },
+                    mutters=(
+                        [mutter.model_dump(mode="json") for mutter in agent_run.mutters]
+                        if agent_run.mutters
+                        else None
+                    ),
                     message_uuid=agent_run.id,
                 )
             else:
@@ -170,6 +175,11 @@ class UserChatRepositoryImpl(UserChatRepository):
                     tool_calls={
                         k: v.model_dump(mode="json") for k, v in agent_run.tool_calls.items()
                     },
+                    mutters=(
+                        [mutter.model_dump(mode="json") for mutter in agent_run.mutters]
+                        if agent_run.mutters
+                        else None
+                    ),
                     completed_at=agent_run.completed_at,
                 )
             await db_session.commit()

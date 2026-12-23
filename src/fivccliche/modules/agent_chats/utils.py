@@ -158,6 +158,7 @@ async def create_chat_message_async(
     status: schemas.AgentRunStatus | None = None,
     reply: dict | None = None,
     tool_calls: dict | None = None,
+    mutters: list | None = None,
     completed_at: datetime | None = None,
 ) -> models.UserChatMessage:
     """Create a new chat message."""
@@ -169,6 +170,7 @@ async def create_chat_message_async(
         query=query,
         reply=reply,
         tool_calls=tool_calls,
+        mutters=mutters,
         completed_at=completed_at,
     )
     if message_uuid:
@@ -190,6 +192,7 @@ async def update_chat_message_async(
     reply: dict | UnsetType | None = UNSET,
     query: dict | UnsetType | None = UNSET,
     tool_calls: dict | UnsetType | None = UNSET,
+    mutters: list | UnsetType | None = UNSET,
     completed_at: datetime | UnsetType | None = UNSET,
     is_memorized: bool | UnsetType = UNSET,
 ) -> models.UserChatMessage:
@@ -202,6 +205,8 @@ async def update_chat_message_async(
         message.query = cast("dict | None", query)
     if tool_calls is not UNSET:
         message.tool_calls = cast("dict | None", tool_calls)
+    if mutters is not UNSET:
+        message.mutters = cast("list | None", mutters)
     if completed_at is not UNSET:
         message.completed_at = cast("datetime | None", completed_at)
     if is_memorized is not UNSET:

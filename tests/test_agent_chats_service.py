@@ -1223,6 +1223,31 @@ class TestUserChatRepositoryImpl:
         assert updated.tool_calls is None
         assert updated.query == {"text": "Hello"}
 
+    async def test_update_chat_message_clears_mutters(
+        self, session: AsyncSession, test_chat: UserChat
+    ):
+        """Explicit None clears mutters while omitted fields remain."""
+        message = UserChatMessage(
+            uuid="run-clear-mutters",
+            chat_uuid=test_chat.uuid,
+            status="completed",
+            query={"text": "Hello"},
+            reply={"text": "Hi"},
+            mutters=[{"text": "Checking"}, {"tool_call": "call-1"}],
+        )
+        session.add(message)
+        await session.commit()
+
+        updated = await methods.update_chat_message_async(
+            session,
+            message,
+            mutters=None,
+        )
+
+        assert updated.mutters is None
+        assert updated.reply == {"text": "Hi"}
+        assert updated.query == {"text": "Hello"}
+
     async def test_update_agent_run_chat_not_found(
         self, repository: "UserChatRepositoryImpl", session: AsyncSession
     ):
@@ -1815,6 +1840,93 @@ class TestUserChatRepositoryImpl:
         assert isinstance(updated_message.tool_calls, dict)
         assert "0" in updated_message.tool_calls
         assert updated_message.tool_calls["0"]["tool_id"] == "search"
+
+    async def test_update_agent_run_persists_mutters(
+        self,
+        repository: "UserChatRepositoryImpl",
+        session: AsyncSession,
+        test_user,
+        test_chat: UserChat,
+    ):
+        """Creating an agent run stores AgentRun.mutters as JSON."""
+        from fivcplayground.agents.types import AgentRun, AgentRunMutter, AgentRunToolCall
+
+        agent_run = AgentRun(
+            id="run-with-mutters",
+            agent_id="agent1",
+            status="completed",
+            query={"text": "What's the weather?"},
+            reply={"text": "It's sunny"},
+            tool_calls={
+                "call-1": AgentRunToolCall(
+                    id="call-1",
+                    tool_id="get_weather",
+                    tool_input={"location": "San Francisco"},
+                ),
+            },
+            mutters=[
+                AgentRunMutter(text="Checking the forecast"),
+                AgentRunMutter(tool_call="call-1"),
+            ],
+        )
+
+        await repository.update_agent_run_async(test_chat.uuid, agent_run)
+
+        message = await methods.get_chat_message_async(session, "run-with-mutters", test_chat.uuid)
+        assert message is not None
+        assert message.mutters == [
+            {"text": "Checking the forecast", "tool_call": None},
+            {"text": None, "tool_call": "call-1"},
+        ]
+
+        loaded = await repository.get_agent_run_async(test_chat.uuid, "run-with-mutters")
+        assert loaded is not None
+        assert loaded.mutters is not None
+        assert loaded.mutters[0].text == "Checking the forecast"
+        assert loaded.mutters[1].tool_call == "call-1"
+
+    async def test_update_agent_run_replaces_mutters(
+        self,
+        repository: "UserChatRepositoryImpl",
+        session: AsyncSession,
+        database_url: str,
+        test_user,
+        test_chat: UserChat,
+    ):
+        """Updating an agent run replaces stored mutters."""
+        from fivcplayground.agents.types import AgentRun, AgentRunMutter
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from sqlalchemy.pool import NullPool
+
+        message = UserChatMessage(
+            uuid="run-update-mutters",
+            chat_uuid=test_chat.uuid,
+            status="pending",
+            query={"text": "Initial query"},
+            mutters=[{"text": "Old note", "tool_call": None}],
+        )
+        session.add(message)
+        await session.commit()
+
+        agent_run = AgentRun(
+            id="run-update-mutters",
+            agent_id="agent1",
+            status="completed",
+            query={"text": "Updated query"},
+            reply={"text": "Updated reply"},
+            mutters=[AgentRunMutter(text="New note")],
+        )
+
+        await repository.update_agent_run_async(test_chat.uuid, agent_run)
+
+        engine = create_async_engine(database_url, poolclass=NullPool)
+        async with AsyncSession(engine, expire_on_commit=False) as db:
+            updated_message = await methods.get_chat_message_async(
+                db, "run-update-mutters", test_chat.uuid
+            )
+        await engine.dispose()
+        assert updated_message is not None
+        assert updated_message.mutters == [{"text": "New note", "tool_call": None}]
 
 
 # ============================================================================
