@@ -45,6 +45,8 @@ Playground repository methods (fivcplayground ≥0.1.50) accept trailing impleme
 
 HTTP `GET .../messages/` still uses [`list_chat_messages_async`](../src/fivccliche/modules/agent_chats/utils.py) with default `latest=False` (oldest-first paging) and does not inherit the repository default.
 
+`UserChatMessage` persists `AgentRun.mutters` (fivcplayground ≥0.1.51): a JSON list of `{text}` or `{tool_call}` steps recorded before the last-round reply. `UserChatRepositoryImpl` writes and reloads that list with the run. `GET .../messages/` returns `mutters` on each `UserChatMessageSchema`. SSE and text WebSocket `start` / `tool` / `finish` payloads include `mutters` from the current `AgentRun` snapshot.
+
 Config responses call `config.to_schema()` with no include/exclude arguments. PATCH bodies use `create_partial_model(schema)`. `api_key` is write-only on the schema (`Field(exclude=True)` on `UserEmbeddingSchema` / `UserLLMSchema` / `UserASRSchema` / `UserTTSSchema`).
 
 Config schemas declare the table column limits (`id` 36, `description` 1024, other strings 255), so oversized values return 422 instead of a database error. POST bodies for the four keyed configs use `User{Embedding,LLM,ASR,TTS}CreateSchema`, where `api_key` is required (an empty string is allowed for keyless providers); PATCH keeps it optional, and omitting it keeps the stored key. Every config create route returns 409 when the `id` already exists in the same scope (global or one user), checked with `utils.config_id_exists_async`: the `(id, user_uuid)` unique index does not catch duplicate global rows because Postgres treats NULLs as distinct.
@@ -98,7 +100,7 @@ Question list uses [`QuestionFilterSet`](../src/fivccliche/modules/agent_configs
 The handler looks up the chat via Editable (404 if missing), acquires mutex `chats:message:{uuid}` (409 if already held), then starts the agent **before** returning SSE:
 
 1. `create_chat_run(..., context=chat.context)` binds the persisted chat context.
-2. `ChatRunParser(..., output_type="sse").parse_async(UserChatRunImpl.stream_async(...))` returns the `(AgentRunEvent, AgentRun)` stream already framed as SSE. The chat run resolves `get_chat_context`, creates the agent plus tool/skill retrievers, and passes empty explicit IDs so the agent merges IDs configured on the agent. Mutex is released in the run `finally`.
+2. `ChatRunParser(..., output_type="sse").parse_async(UserChatRunImpl.stream_async(...))` returns the `(AgentRunEvent, AgentRun)` stream already framed as SSE. `start` / `tool` / `finish` payloads include `query`, `reply`, `tool_calls`, and `mutters`. The chat run resolves `get_chat_context`, creates the agent plus tool/skill retrievers, and passes empty explicit IDs so the agent merges IDs configured on the agent. Mutex is released in the run `finally`.
 3. `StreamingResponse` consumes that stream directly; no background queue or gather task holds the run after response completion.
 4. `BackgroundTasks` runs `ChatDescribeJob` when the chat still has an empty description and the query is not a slash command.
 

@@ -44,6 +44,7 @@ class TestChatRunParser:
         reply=None,
         completed_at=None,
         tool_calls=None,
+        mutters=None,
         delta=None,
     ):
         run = Mock()
@@ -55,6 +56,7 @@ class TestChatRunParser:
             "query": "test query",
             "reply": reply,
             "tool_calls": tool_calls if tool_calls is not None else [],
+            "mutters": mutters,
         }
         run.model_dump.side_effect = lambda mode, include: {
             key: value for key, value in run_data.items() if key in include
@@ -93,6 +95,7 @@ class TestChatRunParser:
             completed_at="2024-01-01T00:01:00",
             reply="done",
             tool_calls=[{"name": "search"}],
+            mutters=[{"text": "Looking up weather"}, {"tool_call": "call-1"}],
         )
         source = self._source(
             [
@@ -118,6 +121,7 @@ class TestChatRunParser:
             "query": "test query",
             "reply": None,
             "tool_calls": [],
+            "mutters": None,
         }
         raw_results = [
             {
@@ -158,6 +162,7 @@ class TestChatRunParser:
                     "query": "test query",
                     "reply": "done",
                     "tool_calls": [{"name": "search"}],
+                    "mutters": [{"text": "Looking up weather"}, {"tool_call": "call-1"}],
                     "chat_uuid": "test-chat-uuid",
                 },
             },

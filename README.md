@@ -87,6 +87,12 @@ ALTER TABLE chat ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 UPDATE chat SET updated_at = created_at;
 ```
 
+Existing databases created before `chat_message.mutters` was added need:
+
+```sql
+ALTER TABLE chat_message ADD COLUMN mutters JSON;
+```
+
 ### CLI Options
 
 ```bash

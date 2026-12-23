@@ -43,6 +43,7 @@ class ChatRunParser:
             "query",
             "reply",
             "tool_calls",
+            "mutters",
             *data_fields_basics,
         }
         async for ev, ev_run in events:

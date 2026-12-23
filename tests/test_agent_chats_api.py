@@ -712,6 +712,43 @@ class TestChatIntegration:
         assert data["total"] == 1
         assert data["results"][0]["is_memorized"] is False
 
+    def test_list_messages_includes_mutters(self, client: TestClient, auth_token: str):
+        """List messages returns persisted AgentRun.mutters."""
+        from fivccliche.modules.agent_chats import utils as chat_methods
+        from fivccliche.modules.users.utils import get_user_async
+
+        headers = {"Authorization": f"Bearer {auth_token}"}
+        session = client.async_session
+        loop = client.loop
+        mutters = [
+            {"text": "Checking the forecast", "tool_call": None},
+            {"text": None, "tool_call": "call-1"},
+        ]
+
+        async def setup():
+            admin_user = await get_user_async(session, username="admin")
+            chat = await chat_methods.create_chat_async(
+                session=session,
+                user_uuid=str(admin_user.uuid),
+                agent_id="test-agent",
+            )
+            await chat_methods.create_chat_message_async(
+                session=session,
+                chat_uuid=chat.uuid,
+                query={"text": "Hello"},
+                mutters=mutters,
+            )
+            await session.commit()
+            return str(chat.uuid)
+
+        chat_uuid = loop.run_until_complete(setup())
+
+        response = client.get(f"/chats/{chat_uuid}/messages/", headers=headers)
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 1
+        assert data["results"][0]["mutters"] == mutters
+
 
 class TestChatRunParserApiSurface:
     """ChatRunParser parses streams as an async generator."""
