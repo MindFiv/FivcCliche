@@ -6,6 +6,7 @@ import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fivcglue import IComponentSite
@@ -169,7 +170,15 @@ class DashScopeImageProvider(IImageProvider):
         base_url: str | None = None,
         **kwargs: object,
     ) -> IImageGenerator:
-        base = (base_url or "https://dashscope.aliyuncs.com").rstrip("/").removesuffix("/api/v1")
+        raw = (base_url or "").strip()
+        if not raw:
+            base = "https://dashscope.aliyuncs.com"
+        else:
+            parsed = urlparse(raw)
+            if parsed.scheme and parsed.netloc:
+                base = f"{parsed.scheme}://{parsed.netloc}"
+            else:
+                base = raw.rstrip("/").removesuffix("/api/v1")
         if base not in (
             "https://dashscope.aliyuncs.com",
             "https://dashscope-intl.aliyuncs.com",

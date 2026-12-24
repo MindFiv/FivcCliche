@@ -159,6 +159,48 @@ async def test_invalid_factory_config(provider, kwargs):
         await provider.get_generator(**{"api_key": "secret", **kwargs})
 
 
+_WORKSPACE_ORIGIN = "https://llm-pbm19qg9671grxpg.cn-beijing.maas.aliyuncs.com"
+
+
+@pytest.mark.parametrize(
+    ("base_url", "origin"),
+    [
+        (
+            _WORKSPACE_ORIGIN + "/api/v1/services/aigc/multimodal-generation/generation",
+            _WORKSPACE_ORIGIN,
+        ),
+        (
+            _WORKSPACE_ORIGIN + "/api/v1/services/aigc/image-generation/generation",
+            _WORKSPACE_ORIGIN,
+        ),
+        ("https://dashscope.aliyuncs.com/api/v1", "https://dashscope.aliyuncs.com"),
+        ("https://dashscope.aliyuncs.com", "https://dashscope.aliyuncs.com"),
+        ("https://dashscope.aliyuncs.com/", "https://dashscope.aliyuncs.com"),
+        (
+            "https://ws-123.cn-beijing.maas.aliyuncs.com",
+            "https://ws-123.cn-beijing.maas.aliyuncs.com",
+        ),
+        (None, "https://dashscope.aliyuncs.com"),
+        ("", "https://dashscope.aliyuncs.com"),
+    ],
+)
+async def test_base_url_normalized_to_origin(provider, base_url, origin):
+    generator = await provider.get_generator(api_key="secret", base_url=base_url)
+    assert generator.base_url == origin
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://dashscope.aliyuncs.com.evil.com",
+        "https://dashscope.aliyuncs.com.evil.com/api/v1/services/aigc/multimodal-generation/generation",
+    ],
+)
+async def test_evil_dashscope_host_rejected(provider, base_url):
+    with pytest.raises(ValueError, match="Unsupported DashScope base URL"):
+        await provider.get_generator(api_key="secret", base_url=base_url)
+
+
 async def test_failed_task_after_submission(provider, requests_mock):
     requests, responses = requests_mock
     base = "https://ws-123.cn-beijing.maas.aliyuncs.com"

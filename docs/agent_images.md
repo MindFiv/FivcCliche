@@ -7,6 +7,9 @@ entry points:
   Server-Sent Events (`text/event-stream`): `progress` events identify starting,
   provider generation, and storage phases; the final `complete` event contains
   stored file UUIDs and metadata; failures are returned as an `error` event.
+  While generation is idle the stream emits SSE comments (`: keepalive`) so
+  HTTP/2 gateways do not drop the connection. The same stream is used by
+  `POST /api/configs/images/{uuid}/probe/`.
 - `ImageGenerate` as a configured Agent Tool. Add a tool config whose function
   is `fivccliche.modules.agent_chats.tools.ImageGenerate`.
 
@@ -82,8 +85,9 @@ tool construction context (not in the tool call arguments).
 The platform name is `dashscope`, not `qwen`. Omit `base_url` for Beijing, or
 set it to `https://dashscope-intl.aliyuncs.com` for Singapore. Workspace URLs
 such as `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com` are also accepted.
-Use an API key and model available in the selected region. Do not use the
-OpenAI-compatible `/compatible-mode/v1` endpoint.
+A Bailian console full generation URL is reduced to its origin before the
+allow-list check. Use an API key and model available in the selected region.
+Do not use the OpenAI-compatible `/compatible-mode/v1` endpoint.
 
 - [Qwen Image 3.0 and 2.1](https://help.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference):
   `qwen-image-3.0`, `qwen-image-3.0-pro`, `qwen-image-2.1-pro` and

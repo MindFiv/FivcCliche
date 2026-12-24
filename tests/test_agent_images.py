@@ -226,3 +226,61 @@ def test_dashscope_generation(client, users, backend):
     assert calls[0].url.path == "/api/v1/services/aigc/multimodal-generation/generation"
     assert "X-DashScope-Async" not in calls[0].headers
     assert "dashscope-result" not in response.text
+
+
+_SSE_HEADERS = {
+    "cache-control": "no-cache",
+    "connection": "keep-alive",
+    "x-accel-buffering": "no",
+}
+
+
+def _assert_sse_headers(response):
+    for name, value in _SSE_HEADERS.items():
+        assert response.headers[name] == value
+
+
+async def _idle_image_stream(*_args, **_kwargs):
+    yield {"event": "progress", "info": {"phase": "starting"}}
+    await asyncio.sleep(0.12)
+    yield {"event": "complete", "info": {"images": []}}
+
+
+def test_image_generation_sse_keepalive_and_headers(client, users, monkeypatch):
+    from fivccliche.utils import images
+
+    alice = users["alice"]
+    client.post(CONFIGS, headers=alice, json=CONFIG)
+    monkeypatch.setattr(images, "stream_images_async", _idle_image_stream)
+    monkeypatch.setattr(images, "IMAGE_SSE_HEARTBEAT_SECONDS", 0.04)
+
+    response = client.post(GENERATE, headers=alice, json={"prompt": "cat"})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    _assert_sse_headers(response)
+    assert ": keepalive" in response.text
+    events = _sse_events(response)
+    assert events[0] == {"event": "progress", "info": {"phase": "starting"}}
+    assert events[-1] == {"event": "complete", "info": {"images": []}}
+
+
+def test_image_probe_sse_keepalive_and_headers(client, users, monkeypatch):
+    from fivccliche.utils import images
+
+    alice = users["alice"]
+    config = client.post(CONFIGS, headers=alice, json=CONFIG).json()
+    monkeypatch.setattr(images, "stream_images_async", _idle_image_stream)
+    monkeypatch.setattr(images, "IMAGE_SSE_HEARTBEAT_SECONDS", 0.04)
+
+    response = client.post(
+        CONFIGS + config["uuid"] + "/probe/",
+        headers=alice,
+        json={"prompt": "cat"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    _assert_sse_headers(response)
+    assert ": keepalive" in response.text
+    events = _sse_events(response)
+    assert events[0] == {"event": "progress", "info": {"phase": "starting"}}
+    assert events[-1] == {"event": "complete", "info": {"images": []}}
