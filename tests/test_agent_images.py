@@ -62,7 +62,7 @@ def backend(client, monkeypatch):
             )
             return httpx.Response(200)
         if req.url.host == "dashscope.aliyuncs.com":
-            url = "https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com/cat.png"
+            url = "https://8.8.8.8/cat.png"
             message = {"content": [{"image": url}]}
             return httpx.Response(200, json={"output": {"choices": [{"message": message}]}})
         if req.method == "GET":
@@ -225,7 +225,7 @@ def test_dashscope_generation(client, users, backend):
     assert [r.method for r in calls] == ["POST", "GET", "PUT"]
     assert calls[0].url.path == "/api/v1/services/aigc/multimodal-generation/generation"
     assert "X-DashScope-Async" not in calls[0].headers
-    assert "dashscope-result" not in response.text
+    assert "8.8.8.8" not in response.text
 
 
 _SSE_HEADERS = {

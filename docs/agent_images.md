@@ -101,8 +101,11 @@ Do not use the OpenAI-compatible `/compatible-mode/v1` endpoint.
 Supported aspect ratios: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`.
 The application accepts `count` from 1 to 4. `extra` supports boolean
 `prompt_extend` and `watermark`, integer `seed` (0–2147483647), and string
-`negative_prompt` (2.0 and 3.0 only). The adapter retrieves temporary images
-from DashScope result buckets over HTTPS, without forwarding the API key.
+`negative_prompt` (2.0 and 3.0 only). The API origin allow-list still applies to submission and polling. Result downloads
+accept HTTPS on port 443 without a vendor hostname allow-list. The adapter connects
+directly to a resolved public IP, verifies TLS against the original hostname, and
+never forwards API credentials, uses environment proxies, or follows redirects
+for downloads. Deployments must allow direct outbound HTTPS to the result CDN.
 
 ## Shared orchestration
 

@@ -8,7 +8,7 @@ from fivccliche.services.interfaces.agent_images import ImageProviderError
 
 
 async def read_response(
-    client: httpx.AsyncClient, method: str, url: str, limit: int, **kwargs: Any
+    client: httpx.AsyncClient, method: str, url: str | httpx.URL, limit: int, **kwargs: Any
 ) -> bytes:
     async with client.stream(method, url, **kwargs) as response:
         response.raise_for_status()
