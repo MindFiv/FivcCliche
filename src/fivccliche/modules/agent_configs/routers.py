@@ -1846,13 +1846,17 @@ async def generate_images_async(
 ) -> responses.StreamingResponse:
     """Stream generation progress and persist completed images to user storage."""
 
-    async def events():
-        async for event in images.stream_images_async(
-            user.uuid, request, storage, image_id=request.image_id
-        ):
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-
-    return responses.StreamingResponse(events(), media_type="text/event-stream")
+    return responses.StreamingResponse(
+        images.stream_image_sse_async(
+            images.stream_images_async(user.uuid, request, storage, image_id=request.image_id)
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router_image_configs.post("/{config_uuid}/probe/", operation_id="probe_image_config")
@@ -1864,10 +1868,14 @@ async def probe_image_config_async(
 ) -> responses.StreamingResponse:
     """Stream a probe and persist completed images to user storage."""
 
-    async def events():
-        async for event in images.stream_images_async(
-            user.uuid, request, storage, config_uuid=config_uuid
-        ):
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-
-    return responses.StreamingResponse(events(), media_type="text/event-stream")
+    return responses.StreamingResponse(
+        images.stream_image_sse_async(
+            images.stream_images_async(user.uuid, request, storage, config_uuid=config_uuid)
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
