@@ -1,4 +1,6 @@
+import asyncio
 import json
+import socket
 from unittest.mock import AsyncMock
 
 import httpx
@@ -33,7 +35,9 @@ def requests_mock(monkeypatch):
 
 
 @pytest.mark.parametrize("model", ["qwen-image-3.0-pro", "qwen-image-2.1-turbo"])
-async def test_task_progress_and_images(provider, requests_mock, model):
+async def test_task_progress_and_images(provider, requests_mock, model, monkeypatch):
+    lookup = AsyncMock(return_value=[(socket.AF_INET, 1, 6, "", ("8.8.8.8", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     requests, responses = requests_mock
     base = "https://dashscope-intl.aliyuncs.com"
     extra = {"prompt_extend": False, "watermark": True, "seed": 0}
@@ -48,8 +52,8 @@ async def test_task_progress_and_images(provider, requests_mock, model):
             httpx.Response(200, json={"output": {"task_id": "t-1", "task_status": status}})
         )
     urls = [
-        f"https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com/{n}.png?Expires=123"
-        for n in range(2)
+        "https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com/0.png?Expires=123",
+        "https://rotating-cdn.example/1.png?signature=test%2Fvalue",
     ]
     message = {"content": [{"image": url} for url in urls]}
     responses.extend(
@@ -85,7 +89,12 @@ async def test_task_progress_and_images(provider, requests_mock, model):
     }
     assert all(r.url == base + "/api/v1/tasks/t-1" for r in requests[1:4])
     assert all(r.headers["Authorization"] == "Bearer secret" for r in requests[:4])
-    assert [str(r.url) for r in requests[4:]] == urls
+    assert lookup.await_count == 2
+    for request, result_url in zip(requests[4:], urls, strict=True):
+        original = httpx.URL(result_url)
+        assert request.url.host == "8.8.8.8"
+        assert request.url.raw_path == original.raw_path
+        assert request.headers["Host"] == request.extensions["sni_hostname"] == original.host
     assert all("Authorization" not in r.headers for r in requests[4:])
 
 
@@ -97,24 +106,19 @@ async def test_task_progress_and_images(provider, requests_mock, model):
         {"task_status": "CANCELED"},
         {"task_status": "UNKNOWN"},
         {"task_status": "SUCCEEDED", "choices": []},
-        {
-            "task_status": "SUCCEEDED",
-            "choices": [{"message": {"content": [{"image": "https://example.com/private"}]}}],
-        },
-        {
-            "task_status": "SUCCEEDED",
-            "choices": [
-                {
-                    "message": {
-                        "content": [
-                            {
-                                "image": "https://dashscope-result-sh.oss-cn-shanghai.aliyuncs.com.evil.com/a"
-                            }
-                        ]
-                    }
-                }
-            ],
-        },
+        *(
+            {"task_status": "SUCCEEDED", "choices": [{"message": {"content": [{"image": url}]}}]}
+            for url in (
+                "http://cdn.example/image",
+                "https://user@cdn.example/image",
+                "https://cdn.example:8443/image",
+                "https://127.0.0.1/image",
+                "https://169.254.169.254/image",
+                "https://[::1]/image",
+                "https://[::ffff:127.0.0.1]/image",
+                "https://224.0.0.1/image",
+            )
+        ),
         None,
     ],
 )
@@ -222,3 +226,33 @@ async def test_failed_task_after_submission(provider, requests_mock):
         await anext(stream)
     assert "private" not in str(exc.value)
     assert requests[1].url == base + "/api/v1/tasks/job1"
+
+
+async def test_result_hostname_resolving_to_private_ip_rejected(
+    provider, requests_mock, monkeypatch
+):
+    requests, responses = requests_mock
+    lookup = AsyncMock(return_value=[(socket.AF_INET, 1, 6, "", ("10.0.0.1", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+    message = {"content": [{"image": "https://cdn.example/result.png"}]}
+    responses.append(httpx.Response(200, json={"output": {"choices": [{"message": message}]}}))
+    generator = await provider.get_generator(api_key="secret", model="qwen-image-2.0")
+    with pytest.raises(ImageProviderError):
+        _ = [e async for e in generator.stream_async("test")]
+    lookup.assert_awaited_once()
+    assert len(requests) == 1
+
+
+async def test_result_redirect_not_followed(provider, requests_mock):
+    requests, responses = requests_mock
+    message = {"content": [{"image": "https://8.8.8.8/result.png"}]}
+    responses.extend(
+        [
+            httpx.Response(200, json={"output": {"choices": [{"message": message}]}}),
+            httpx.Response(302, headers={"Location": "https://127.0.0.1/"}),
+        ]
+    )
+    generator = await provider.get_generator(api_key="secret", model="qwen-image-2.0")
+    with pytest.raises(httpx.HTTPStatusError):
+        _ = [e async for e in generator.stream_async("test")]
+    assert len(requests) == 2

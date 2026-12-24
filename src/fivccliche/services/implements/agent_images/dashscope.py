@@ -1,8 +1,10 @@
 """Qwen text-to-image via the native DashScope HTTP API."""
 
 import asyncio
+import ipaddress
 import json
 import re
+import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
@@ -34,7 +36,6 @@ _WORKSPACE = re.compile(
     r"https://[a-zA-Z0-9-]+\.(?:cn-beijing|ap-southeast-1|us-east-1|eu-central-1|"
     r"ap-northeast-1|cn-hongkong)\.maas\.aliyuncs\.com"
 )
-_RESULT_HOST = re.compile(r"dashscope-result(?:-[a-z0-9-]+)?\.oss-[a-z0-9-]+\.aliyuncs\.com")
 
 
 def _parse_output(raw: bytes) -> dict[str, Any]:
@@ -49,27 +50,76 @@ def _parse_output(raw: bytes) -> dict[str, Any]:
     raise ImageProviderError("DashScope image request failed")
 
 
-def _image_urls(output: dict[str, Any], count: int) -> list[str]:
+def _image_urls(output: dict[str, Any], count: int) -> list[httpx.URL]:
     try:
         urls = [
             item["image"] for choice in output["choices"] for item in choice["message"]["content"]
         ]
         if len(urls) != count:
             raise ImageProviderError("Unexpected image count")
+        parsed_urls = []
         for url in urls:
             if not isinstance(url, str):
                 raise ImageProviderError("Invalid DashScope image URL")
             parsed = httpx.URL(url)
             if (
                 parsed.scheme != "https"
-                or parsed.port
+                or parsed.port is not None
                 or parsed.userinfo
-                or not _RESULT_HOST.fullmatch(parsed.host)
+                or not parsed.host
+                or "%" in parsed.host
             ):
                 raise ImageProviderError("Invalid DashScope image URL")
+            parsed_urls.append(parsed)
     except (KeyError, TypeError, httpx.InvalidURL) as exc:
         raise ImageProviderError("Invalid DashScope image response") from exc
-    return urls
+    return parsed_urls
+
+
+async def _download_image(url: httpx.URL) -> bytes:
+    # Resolve once and dial a numeric address. Never let the HTTP transport or
+    # an environment proxy independently resolve the vendor-supplied hostname.
+    hostname = url.raw_host.decode("ascii")
+    try:
+        records = await asyncio.get_running_loop().getaddrinfo(
+            hostname, 443, type=socket.SOCK_STREAM
+        )
+    except (OSError, UnicodeError) as exc:
+        raise ImageProviderError("Cannot resolve DashScope image host") from exc
+    addresses = []
+    for family, _, _, _, sockaddr in records:
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        ip = ipaddress.ip_address(sockaddr[0])
+        if not ip.is_global or ip.is_multicast or ip.is_reserved:
+            continue
+        if isinstance(ip, ipaddress.IPv6Address) and (
+            ip not in ipaddress.IPv6Network("2000::/3")
+            or ip.sixtofour is not None
+            or ip in ipaddress.IPv6Network("2001::/23")
+            or ip in ipaddress.IPv6Network("3fff::/20")
+        ):
+            continue
+        if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.IPv4Network("192.0.0.0/24"):
+            continue
+        addresses.append(str(ip))
+    if not addresses:
+        raise ImageProviderError("DashScope image host has no public address")
+    # Isolate cookies and connection pooling from the API and other result hosts.
+    async with httpx.AsyncClient(timeout=180, trust_env=False, follow_redirects=False) as client:
+        for address in dict.fromkeys(addresses):
+            try:
+                return await read_response(
+                    client,
+                    "GET",
+                    url.copy_with(host=address),
+                    20 * 1024 * 1024,
+                    headers={"Host": url.netloc},
+                    extensions={"sni_hostname": hostname},
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                continue
+    raise ImageProviderError("Cannot connect to DashScope image host")
 
 
 @dataclass
@@ -149,7 +199,7 @@ class _DashScopeImageGenerator(IImageGenerator):
                         output = _parse_output(raw)
             for image_url in _image_urls(output, self.options.count):
                 # Signed OSS links need no DashScope authorization header.
-                data = await read_response(client, "GET", image_url, 20 * 1024 * 1024)
+                data = await _download_image(image_url)
                 if not data:
                     raise ImageProviderError("Empty DashScope image")
                 yield ImageGenerationEvent(type="image", image=data)
