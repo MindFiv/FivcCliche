@@ -114,7 +114,9 @@ uploads include `x-amz-acl: public-read` (S3) or `x-oss-object-acl: public-read`
 bucket policy if public objects are required. Authenticated
 `GET /api/files/{uuid}/url/` returns a signed URL for private files and an
 unsigned object URL (`expires_at: null`) for public ones. There is no
-unauthenticated public route.
+unauthenticated public route. OSS signed GET URLs set
+`response-content-disposition` and do not set `response-content-type`, because
+Aliyun OSS rejects that override; object Content-Type comes from the signed PUT.
 
 ## Upload flow
 

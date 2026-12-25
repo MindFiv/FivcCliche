@@ -95,8 +95,10 @@ class OssStorage(IStorage):
         filename: str,
     ) -> StorageDownLink:
         quoted = quote(filename, safe="")
+        # Aliyun OSS rejects GET overrides of Content-Type (EC 0017-00000902).
+        # Object Content-Type comes from the signed PUT. content_type stays on
+        # this helper because IStorage.download_async still requires it.
         params = {
-            "response-content-type": content_type,
             "response-content-disposition": f"attachment; filename*=UTF-8''{quoted}",
         }
         full_key = self._full_key(object_key)

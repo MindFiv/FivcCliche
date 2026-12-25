@@ -103,7 +103,7 @@ async def test_provider_signs_put_and_get() -> None:
     )
     assert signed_get.method == "GET"
     assert signed_get.expires_at is not None
-    assert "response-content-type" in signed_get.url
+    assert "response-content-type" not in signed_get.url
     assert "response-content-disposition" in signed_get.url
 
     public_get = await storage.download_async(
