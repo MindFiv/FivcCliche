@@ -14,6 +14,7 @@ from fivccliche.services.interfaces.agent_images import (
     IImageGenerator,
     IImageProvider,
     ImageGenerationEvent,
+    ImageInput,
     ImageOptions,
     ImageProviderError,
 )
@@ -36,7 +37,11 @@ class _OpenAIImageGenerator(IImageGenerator):
     def get_option(self) -> ImageOptions:
         return self.options
 
-    async def stream_async(self, prompt: str) -> AsyncIterator[ImageGenerationEvent]:
+    async def stream_async(
+        self, prompt: str, *, images: tuple[ImageInput, ...] = ()
+    ) -> AsyncIterator[ImageGenerationEvent]:
+        if images:
+            raise ValueError("OpenAI image references are not supported by this adapter")
         if self.options.aspect_ratio not in self.sizes:
             raise ValueError("Unsupported OpenAI aspect ratio")
         if self.options.extra.keys() - {"quality"} or self.options.extra.get(

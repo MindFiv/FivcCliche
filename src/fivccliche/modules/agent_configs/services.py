@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import cast
 
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from fivcglue import IComponentSite
 from fivcplayground.skills import SkillConfigRepository as UserSkillRepository
@@ -30,6 +31,7 @@ from fivccliche.services.interfaces.agent_configs import (
     UserAgentRepository,
     UserAgentBackend,
     IUserConfigProvider,
+    VoiceModelSettings,
 )
 
 from fivccliche.utils.deps import get_db_session_context_async
@@ -415,6 +417,50 @@ class UserConfigProviderImpl(IUserConfigProvider):
         logger.info("configs provider initialized")
         self.component_site = component_site
 
+    async def get_voice_settings_async(
+        self, session: AsyncSession, user_uuid: str, *, is_superuser: bool, asr_id: str, tts_id: str
+    ) -> tuple[VoiceModelSettings | None, VoiceModelSettings | None]:
+        asr = await utils.get_user_scoped_async(
+            session,
+            models.UserASR,
+            filters=UserScopedReadableFilterSet(
+                models.UserASR.user_uuid, user_uuid, is_superuser=is_superuser
+            ),
+            config_id=asr_id,
+        )
+        tts = await utils.get_user_scoped_async(
+            session,
+            models.UserTTS,
+            filters=UserScopedReadableFilterSet(
+                models.UserTTS.user_uuid, user_uuid, is_superuser=is_superuser
+            ),
+            config_id=tts_id,
+        )
+        return (
+            (
+                VoiceModelSettings(
+                    id=asr.id,
+                    model_type=asr.model_type,
+                    model=asr.model,
+                    base_url=asr.base_url,
+                    api_key=asr.api_key,
+                )
+                if asr
+                else None
+            ),
+            (
+                VoiceModelSettings(
+                    id=tts.id,
+                    model_type=tts.model_type,
+                    model=tts.model,
+                    base_url=tts.base_url,
+                    api_key=tts.api_key,
+                )
+                if tts
+                else None
+            ),
+        )
+
     def get_embedding_repository(
         self,
         user_uuid: str | None = None,
@@ -526,8 +572,7 @@ class ModuleImpl(IModule):
         logger.info("agent_configs module mounted")
         app.include_router(routers.router_embeddings, **kwargs)
         app.include_router(routers.router_models, **kwargs)
-        app.include_router(routers.router_image_configs, **kwargs)
-        app.include_router(routers.router_images, **kwargs)
+        app.include_router(routers.router_igms, **kwargs)
         app.include_router(routers.router_asrs, **kwargs)
         app.include_router(routers.router_tts, **kwargs)
         app.include_router(routers.router_agents, **kwargs)

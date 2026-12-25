@@ -3,23 +3,22 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import cast
 
-from fastapi import status, Depends, HTTPException
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from fivcglue import query_component, IComponentSite, LazyValue
-from fivcglue.interfaces import configs
-from fivcglue.interfaces import mutexes
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fivcglue import IComponentSite, LazyValue, query_component
+from fivcglue.interfaces import configs, mutexes
+from sqlalchemy.ext.asyncio.session import AsyncSession
 
+from fivccliche.services.implements import service_site
 from fivccliche.services.interfaces.agent_chats import IUserChatProvider, IUserChatRunProvider
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
-from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
-from fivccliche.services.interfaces.storages import IStorageProvider
-from fivccliche.services.interfaces.db import IDatabase
-from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
 from fivccliche.services.interfaces.agent_images import IImageProvider
+from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
 from fivccliche.services.interfaces.agent_speeches import ISpeechProvider
-from fivccliche.services.implements import service_site
+from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
+from fivccliche.services.interfaces.db import IDatabase
+from fivccliche.services.interfaces.storages import IStorageProvider
 from fivccliche.utils.types import UNSET, UnsetType
-from sqlalchemy.ext.asyncio.session import AsyncSession
 
 default_security = HTTPBearer()
 default_security_optional = HTTPBearer(auto_error=False)
@@ -285,8 +284,13 @@ async def get_memory_provider_async() -> IUserMemoryProvider | None:
     return cast("IUserMemoryProvider | None", default_memory_provider())
 
 
-async def get_storage_provider_async() -> IStorageProvider | None:
+async def get_storage_provider_async(name: str = "") -> IStorageProvider | None:
     """Return the mounted storage provider, if one is registered."""
+    if name:
+        return cast(
+            "IStorageProvider | None",
+            query_component(cast(IComponentSite, service_site), IStorageProvider, name=name),
+        )
     return cast("IStorageProvider | None", default_storage_provider())
 
 

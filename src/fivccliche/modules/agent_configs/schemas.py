@@ -1,16 +1,15 @@
 __all__ = [
-    "GeneratedImage",
-    "ImageGenerateRequest",
-    "ImageRequest",
-    "ImageResult",
+    "IGMGenerateReqSchema",
+    "IGMGenerateRespSchema",
+    "IGMGeneratedImage",
     "UserASRCreateSchema",
     "UserASRProbeRequest",
     "UserASRSchema",
     "UserAgentSchema",
     "UserEmbeddingCreateSchema",
     "UserEmbeddingSchema",
-    "UserImageCreateSchema",
-    "UserImageSchema",
+    "UserIGMCreateSchema",
+    "UserIGMSchema",
     "UserLLMCreateSchema",
     "UserLLMSchema",
     "UserQuestionSchema",
@@ -282,7 +281,7 @@ ImagePrefix = Annotated[
 ]
 
 
-class UserImageSchema(BaseModel):
+class UserIGMSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str = Field(min_length=1, max_length=ID_MAX_LENGTH)
     description: str | None = Field(default=None, max_length=DESCRIPTION_MAX_LENGTH)
@@ -300,29 +299,42 @@ class UserImageSchema(BaseModel):
     updated_user_uuid: str | None = None
 
 
-class UserImageCreateSchema(UserImageSchema):
+class UserIGMCreateSchema(UserIGMSchema):
     api_key: str = Field(max_length=STRING_MAX_LENGTH, exclude=True, repr=False)
 
 
-class ImageRequest(BaseModel):
+class URLReference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["url"]
+    url: str = Field(min_length=1, max_length=8192, repr=False)
+
+
+class Base64Reference(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["base64"]
+    media_type: Literal["image/png", "image/jpeg", "image/webp"]
+    data: str = Field(min_length=1, max_length=4 * ((4 * 1024**2 + 2) // 3), repr=False)
+
+
+ImageReference = Annotated[URLReference | Base64Reference, Field(discriminator="type")]
+
+
+class IGMGenerateReqSchema(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     prompt: str = Field(min_length=1, max_length=4096)
+    images: list[ImageReference] = Field(default_factory=list, max_length=3, repr=False)
     aspect_ratio: str = Field(default="1:1", pattern=r"^[1-9][0-9]?:[1-9][0-9]?$")
     count: int = Field(default=1, ge=1, le=4)
     key_prefix: ImagePrefix | None = None
 
 
-class ImageGenerateRequest(ImageRequest):
-    image_id: str = Field(default="default", min_length=1, max_length=ID_MAX_LENGTH)
-
-
-class GeneratedImage(BaseModel):
+class IGMGeneratedImage(BaseModel):
     file_uuid: str
     content_type: str
     width: int
     height: int
 
 
-class ImageResult(BaseModel):
+class IGMGenerateRespSchema(BaseModel):
     type: Literal["image"] = "image"
-    images: list[GeneratedImage]
+    images: list[IGMGeneratedImage]

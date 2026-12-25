@@ -383,6 +383,11 @@ class UserTool(SQLModel, table=True):
     )
 
     def to_schema(self) -> schemas.UserToolSchema:
+        # Resolve the original built-in identifiers in existing persisted configurations.
+        renamed = {
+            "fivccliche.modules.agent_chats.tools.ImageGenerate": "fivccliche.modules.agent_configs.tools.ImageGenerate",
+            "fivccliche.modules.agent_chats.tools.SpeechTranscribe": "fivccliche.modules.agent_configs.tools.SpeechTranscribe",
+        }
         return schemas.UserToolSchema(
             uuid=self.uuid,
             id=self.id,
@@ -392,7 +397,14 @@ class UserTool(SQLModel, table=True):
             args=self.args,
             env=self.env,
             url=self.url,
-            functions=self.functions,
+            functions=(
+                [
+                    renamed.get(path, path) if isinstance(path, str) else path
+                    for path in self.functions
+                ]
+                if self.functions is not None
+                else None
+            ),
             is_active=self.is_active,
             user_uuid=self.user_uuid,
             updated_at=self.updated_at,
@@ -626,11 +638,11 @@ class UserQuestion(SQLModel, table=True):
         )
 
 
-class UserImage(SQLModel, table=True):
-    """Named text-to-image configuration (personal or shared)."""
+class UserIGM(SQLModel, table=True):
+    """User or global image generation model (IGM) configuration."""
 
-    __tablename__ = "user_image"
-    __table_args__ = (Index("ix_user_image_id_user_uuid", "id", "user_uuid", unique=True),)
+    __tablename__ = "user_igm"
+    __table_args__ = (Index("ix_user_igm_id_user_uuid", "id", "user_uuid", unique=True),)
 
     uuid: str = Field(default_factory=lambda: str(uuid4()), primary_key=True, max_length=36)
     id: str = Field(max_length=36, index=True)
@@ -648,5 +660,5 @@ class UserImage(SQLModel, table=True):
     )
     updated_user_uuid: str | None = Field(default=None, foreign_key="user.uuid")
 
-    def to_schema(self) -> schemas.UserImageSchema:
-        return schemas.UserImageSchema.model_validate(self)
+    def to_schema(self) -> schemas.UserIGMSchema:
+        return schemas.UserIGMSchema.model_validate(self)

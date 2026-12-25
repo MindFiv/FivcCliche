@@ -139,3 +139,20 @@ Failed deletes remain `DELETING` for retry.
 
 CORS must allow client-origin `PUT` with `Content-Type` and the ACL header.
 Automated tests use a fake storage and do not contact a real bucket.
+
+## Storage provider contract
+
+`upload_async(key, content_type)` returns a `StorageUpLink` for a client PUT. Passing
+`content=bytes` instead writes the bytes immediately and returns a `StorageDownLink`.
+Both S3 and OSS apply the requested ACL on PUT. `download_async(key)` signs a private
+GET by default; `is_public=True` returns an unsigned URL for an already public object
+(it does not change its ACL). With no `filename`, the attachment name is the last
+segment of the object key. Public URLs use the backend's normal response headers.
+
+For registered files, resolve the **component** named `file`, not a bucket named
+`file`. Call `get_storage(user_uuid=..., key_prefix=...)` on it. It uses the default
+bucket, placing user-owned objects below `users/{user_uuid}/`. Direct uploads must use
+fresh keys. After the object passes metadata verification, the provider commits a
+`READY` row and returns its UUID as `link.file_uuid`. Raw providers do not set it.
+Each file commits independently. Signing a PUT creates no row in this provider;
+the HTTP upload and completion routes retain their existing `PENDING` lifecycle.

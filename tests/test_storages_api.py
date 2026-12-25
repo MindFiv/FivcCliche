@@ -15,7 +15,7 @@ from fivccliche.services.interfaces.storages import (
     StorageInfo,
     StorageUpLink,
 )
-from fivccliche.utils.deps import get_storage_provider_async
+from fivccliche.modules.storages.routers import _require_provider
 from tests.conftest import make_api_client
 
 
@@ -31,9 +31,16 @@ class FakeStorage(IStorage):
         object_key: str,
         content_type: str,
         *,
+        content: bytes | None = None,
+        filename: str | None = None,
         is_public: bool = False,
-    ) -> StorageUpLink:
+    ) -> StorageUpLink | StorageDownLink:
         self.last_keys.append(object_key)
+        if content is not None:
+            self.objects[object_key] = StorageInfo(len(content), content_type, "etag")
+            return await self.download_async(
+                object_key, content_type=content_type, filename=filename, is_public=is_public
+            )
         headers = {
             "Content-Type": content_type,
             "x-oss-object-acl": "public-read" if is_public else "private",
@@ -49,12 +56,12 @@ class FakeStorage(IStorage):
         self,
         object_key: str,
         *,
-        signed: bool = True,
-        content_type: str,
-        filename: str,
+        is_public: bool = False,
+        content_type: str | None = None,
+        filename: str | None = None,
     ) -> StorageDownLink:
         self.last_keys.append(object_key)
-        if not signed:
+        if is_public:
             return StorageDownLink(
                 method="GET",
                 url=f"https://oss.test/{object_key}?public=1",
@@ -62,7 +69,7 @@ class FakeStorage(IStorage):
             )
         return StorageDownLink(
             method="GET",
-            url=f"https://oss.test/{object_key}?download={filename}",
+            url=f"https://oss.test/{object_key}?download={filename if filename is not None else object_key.rsplit('/', 1)[-1]}",
             expires_at=datetime.now(timezone.utc) + timedelta(seconds=300),
         )
 
@@ -95,23 +102,29 @@ class PrefixedFakeStorage(IStorage):
         object_key: str,
         content_type: str,
         *,
+        content: bytes | None = None,
+        filename: str | None = None,
         is_public: bool = False,
-    ) -> StorageUpLink:
+    ) -> StorageUpLink | StorageDownLink:
         return await self._inner.upload_async(
-            self._full_key(object_key), content_type, is_public=is_public
+            self._full_key(object_key),
+            content_type,
+            content=content,
+            filename=filename,
+            is_public=is_public,
         )
 
     async def download_async(
         self,
         object_key: str,
         *,
-        signed: bool = True,
-        content_type: str,
-        filename: str,
+        is_public: bool = False,
+        content_type: str | None = None,
+        filename: str | None = None,
     ) -> StorageDownLink:
         return await self._inner.download_async(
             self._full_key(object_key),
-            signed=signed,
+            is_public=is_public,
             content_type=content_type,
             filename=filename,
         )
@@ -157,7 +170,7 @@ def storage_provider(storage: FakeStorage) -> FakeStorageProvider:
 @pytest.fixture
 def client(storage_provider: FakeStorageProvider):
     for test_client in make_api_client(["users", "storages"]):
-        test_client.app.dependency_overrides[get_storage_provider_async] = lambda: storage_provider
+        test_client.app.dependency_overrides[_require_provider] = lambda: storage_provider
         yield test_client
 
 

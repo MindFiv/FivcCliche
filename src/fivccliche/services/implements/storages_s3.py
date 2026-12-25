@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 import aioboto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from fivcglue import IComponentSite, query_component
 from fivcglue.interfaces import configs
 
@@ -98,9 +98,26 @@ class S3Storage(IStorage):
         object_key: str,
         content_type: str,
         *,
+        content: bytes | None = None,
+        filename: str | None = None,
         is_public: bool = False,
-    ) -> StorageUpLink:
+    ) -> StorageUpLink | StorageDownLink:
         acl = "public-read" if is_public else "private"
+        if content is not None:
+            try:
+                async with self._client_factory() as client:
+                    await client.put_object(
+                        Bucket=self._bucket_name,
+                        Key=self._full_key(object_key),
+                        Body=content,
+                        ContentType=content_type,
+                        ACL=acl,
+                    )
+            except (BotoCoreError, ClientError) as exc:
+                raise StorageError("S3 upload failed") from exc
+            return await self.download_async(
+                object_key, content_type=content_type, filename=filename, is_public=is_public
+            )
         headers = {
             "Content-Type": content_type,
             "x-amz-acl": acl,
@@ -130,13 +147,13 @@ class S3Storage(IStorage):
         self,
         object_key: str,
         *,
-        signed: bool = True,
-        content_type: str,
-        filename: str,
+        is_public: bool = False,
+        content_type: str | None = None,
+        filename: str | None = None,
     ) -> StorageDownLink:
-        if not signed:
+        if is_public:
             return self._public_url(object_key)
-        quoted = quote(filename, safe="")
+        quoted = quote(filename if filename is not None else object_key.rsplit("/", 1)[-1], safe="")
         full_key = self._full_key(object_key)
         async with self._client_factory() as client:
             url = await _maybe_await(
@@ -145,7 +162,11 @@ class S3Storage(IStorage):
                     Params={
                         "Bucket": self._bucket_name,
                         "Key": full_key,
-                        "ResponseContentType": content_type,
+                        **(
+                            {"ResponseContentType": content_type}
+                            if content_type is not None
+                            else {}
+                        ),
                         "ResponseContentDisposition": f"attachment; filename*=UTF-8''{quoted}",
                     },
                     ExpiresIn=self._download_expires_in,

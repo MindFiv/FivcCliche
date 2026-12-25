@@ -3910,3 +3910,41 @@ class TestAuditFieldsRegression:
 
         assert retrieved_global.user_uuid is None
         assert retrieved_user.user_uuid == "user123"
+
+
+@pytest.mark.asyncio
+async def test_voice_provider_visibility_after_migration(session: AsyncSession):
+    from fivccliche.modules.agent_configs.models import UserASR, UserTTS
+    from fivccliche.utils import deps
+
+    for model in (UserASR, UserTTS):
+        for config_id, owner in (("own", "user1"), ("global", None), ("other", "user2")):
+            session.add(
+                model(
+                    id=config_id,
+                    user_uuid=owner,
+                    model="voice-" + config_id,
+                    api_key="fixture-only",
+                    model_type="dashscope_realtime",
+                )
+            )
+    await session.commit()
+    provider = await deps.get_config_provider_async()
+    for config_id, visible in (
+        ("own", True),
+        ("global", True),
+        ("other", False),
+        ("missing", False),
+    ):
+        result = await provider.get_voice_settings_async(
+            session, "user1", is_superuser=False, asr_id=config_id, tts_id=config_id
+        )
+        if visible:
+            assert all(
+                config is not None
+                and config.id == config_id
+                and config.model == "voice-" + config_id
+                for config in result
+            )
+        else:
+            assert result == (None, None)

@@ -6,9 +6,9 @@ from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-from fivccliche.modules.agent_chats.tools import SpeechTranscribe
 from fivcplayground.speeches import SpeechRecognizeEvent, SpeechRecognizeOption
+
+from fivccliche.modules.agent_configs.tools import SpeechTranscribe
 
 USER_UUID = "user-alice"
 AUDIO_B64 = base64.b64encode(b"\x00\x01").decode("ascii")
@@ -46,11 +46,11 @@ class TestSpeechTranscribe:
         tool = SpeechTranscribe(user_uuid=USER_UUID)
         with (
             patch(
-                "fivccliche.modules.agent_chats.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_chats.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
                 new=AsyncMock(return_value=None),
             ) as get_asr,
         ):
@@ -63,15 +63,15 @@ class TestSpeechTranscribe:
         tool = SpeechTranscribe(user_uuid=USER_UUID)
         with (
             patch(
-                "fivccliche.modules.agent_chats.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_chats.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
                 new=AsyncMock(return_value=_mock_asr()),
             ),
             patch(
-                "fivccliche.modules.agent_chats.tools.get_speech_provider_async",
+                "fivccliche.modules.agent_configs.tools.get_speech_provider_async",
                 new=AsyncMock(return_value=None),
             ),
         ):
@@ -103,15 +103,15 @@ class TestSpeechTranscribe:
         tool = SpeechTranscribe(user_uuid=USER_UUID, asr_id="voice")
         with (
             patch(
-                "fivccliche.modules.agent_chats.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_chats.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
                 new=AsyncMock(return_value=asr),
             ) as get_asr,
             patch(
-                "fivccliche.modules.agent_chats.tools.get_speech_provider_async",
+                "fivccliche.modules.agent_configs.tools.get_speech_provider_async",
                 new=get_provider,
             ),
         ):
@@ -128,3 +128,27 @@ class TestSpeechTranscribe:
         get_provider.assert_awaited_once_with("dashscope_realtime")
         assert get_asr.await_args.kwargs["config_id"] == "voice"
         recognizer.__aexit__.assert_awaited()
+
+
+def test_persisted_builtin_paths_resolve_after_move():
+    from fivcplayground.utils.types.callables import DynamicCallable
+    from importlib import import_module
+
+    from fivccliche.modules.agent_configs.models import UserTool
+    from fivccliche.modules.agent_configs.tools import ImageGenerate
+
+    row = UserTool(
+        id="builtins",
+        transport="function",
+        functions=[
+            "fivccliche.modules.agent_chats.tools.SpeechTranscribe",
+            "third_party.tools.Custom",
+            "fivccliche.modules.agent_chats.tools.ImageGenerate",
+        ],
+    )
+    paths = row.to_schema().functions
+    assert paths[1] == "third_party.tools.Custom"
+    for path, expected in ((paths[0], SpeechTranscribe), (paths[2], ImageGenerate)):
+        module, name = path.rsplit(".", 1)
+        assert getattr(import_module(module), name) is expected
+        assert callable(DynamicCallable(path))

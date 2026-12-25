@@ -7,6 +7,9 @@ from typing import Any
 
 from fivcglue import IComponent
 
+# Maximum size of one stored file, not a bucket quota.
+STORAGE_MAX_BYTES = 20 * 1024 * 1024
+
 
 @dataclass(frozen=True)
 class StorageUpLink:
@@ -21,6 +24,7 @@ class StorageDownLink:
     method: str
     url: str
     expires_at: datetime | None
+    file_uuid: str | None = None  # Set by the file provider after registration.
 
 
 @dataclass(frozen=True)
@@ -43,20 +47,22 @@ class IStorage(ABC):
         object_key: str,
         content_type: str,
         *,
+        content: bytes | None = None,
+        filename: str | None = None,
         is_public: bool = False,
-    ) -> StorageUpLink:
-        """Create a short-lived client-direct upload URL."""
+    ) -> StorageUpLink | StorageDownLink:
+        """Without content, sign a PUT. With content, upload it and return a download link."""
 
     @abstractmethod
     async def download_async(
         self,
         object_key: str,
         *,
-        signed: bool = True,
-        content_type: str,
-        filename: str,
+        is_public: bool = False,
+        content_type: str | None = None,
+        filename: str | None = None,
     ) -> StorageDownLink:
-        """Create a download URL; unsigned when ``signed`` is False."""
+        """Sign private downloads; default the attachment filename to the key basename."""
 
     @abstractmethod
     async def peek_async(self, object_key: str) -> StorageInfo | None:
@@ -78,6 +84,7 @@ class IStorageProvider(IComponent):
         key_prefix: str | None = None,
         upload_expires_in: timedelta | None = None,
         download_expires_in: timedelta | None = None,
+        user_uuid: str | None = None,
         **kwargs: Any,
     ) -> IStorage | None:
         """Return storage for ``name``, or None when configuration is incomplete.

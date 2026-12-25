@@ -1,14 +1,17 @@
 import base64
 import json
 
-from fivccliche.modules.agent_configs.filters import UserScopedReadableFilterSet
-from fivccliche.utils.images import generate_images_async
-from fivccliche.modules.agent_configs.schemas import ImageGenerateRequest
-from fivccliche.utils import deps
-from fivccliche.modules.agent_configs.models import UserASR
-from fivccliche.modules.agent_configs.utils import get_user_scoped_async
 from fivcplayground.speeches import SpeechRecognizeOption
 
+from fivccliche.modules.agent_configs.filters import UserScopedReadableFilterSet
+from fivccliche.modules.agent_configs.images import stream_images_async
+from fivccliche.modules.agent_configs.models import UserASR
+from fivccliche.modules.agent_configs.schemas import (
+    IGMGenerateReqSchema,
+    IGMGenerateRespSchema,
+    ImageReference,
+)
+from fivccliche.modules.agent_configs.utils import get_user_scoped_async
 from fivccliche.utils.deps import get_db_session_context_async, get_speech_provider_async
 
 
@@ -93,29 +96,41 @@ class ImageGenerate:
         prompt: Description of the desired image.
         aspect_ratio: Requested ratio, e.g. 1:1, 3:2 or 2:3.
         count: Number of images (1 to 4).
+        images: Ordered HTTPS URL or Base64 image references.
         key_prefix: Optional relative subdirectory under the caller's storage root.
     """
 
     def __init__(self, **context):
         self.user_uuid = context.get("user_uuid")
-        self.image_id = context.get("image_id") or "default"
+        self.model_id = context.get("model_id") or "default"
 
     async def __call__(
-        self, prompt: str, aspect_ratio: str = "1:1", count: int = 1, key_prefix: str | None = None
+        self,
+        prompt: str,
+        aspect_ratio: str = "1:1",
+        count: int = 1,
+        key_prefix: str | None = None,
+        images: list[ImageReference] | None = None,
     ) -> str:
         if not self.user_uuid:
             raise ValueError("No user_uuid specified")
-        request = ImageGenerateRequest(
-            image_id=self.image_id,
+        request = IGMGenerateReqSchema(
+            images=images or [],
             prompt=prompt,
             aspect_ratio=aspect_ratio,
             count=count,
             key_prefix=key_prefix,
         )
-        result = await generate_images_async(
+        async for event in stream_images_async(
             self.user_uuid,
             request,
-            await deps.get_storage_provider_async(),
-            image_id=request.image_id,
-        )
-        return result.model_dump_json()
+            model_id=self.model_id,
+        ):
+            if event["event"] == "error":
+                info = event["info"]
+                raise RuntimeError(
+                    info["message"] if isinstance(info, dict) else "Image generation failed"
+                )
+            if event["event"] == "complete":
+                return IGMGenerateRespSchema.model_validate(event["info"]).model_dump_json()
+        raise RuntimeError("Image generation ended without a result")

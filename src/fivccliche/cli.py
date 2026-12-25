@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import cast
 
 import typer
-from sqlalchemy import text
+from sqlalchemy import Connection, inspect, text
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -228,6 +228,21 @@ def migrate():
         raise typer.Exit(1) from e
 
 
+def _rename_legacy_igm_table(conn: Connection) -> None:
+    inspector = inspect(conn)
+    if not inspector.has_table("user_image"):
+        return
+    if inspector.has_table("user_igm"):
+        raise RuntimeError("Both user_image and user_igm exist; reconcile them before migrating")
+    conn.exec_driver_sql("ALTER TABLE user_image RENAME TO user_igm")
+    # Table renames preserve rows, constraints and indexes. PostgreSQL also
+    # supports renaming the legacy index without rebuilding it.
+    if conn.dialect.name == "postgresql":
+        conn.exec_driver_sql(
+            "ALTER INDEX IF EXISTS ix_user_image_id_user_uuid RENAME TO ix_user_igm_id_user_uuid"
+        )
+
+
 async def _migrate_async() -> None:
     """
     Async helper function to initialize database tables.
@@ -240,6 +255,7 @@ async def _migrate_async() -> None:
 
         # Create all database tables
         async with db_service.get_engine().begin() as conn:
+            await conn.run_sync(_rename_legacy_igm_table)
             await conn.run_sync(db_service.get_metadata().create_all)
             await conn.execute(_LEGACY_TTS_PROVIDER_SQL)
 
