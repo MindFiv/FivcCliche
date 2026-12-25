@@ -113,3 +113,9 @@
     - 'storages'
 
   class: fivccliche.services.implements.modules.ModuleSiteImpl
+
+# Register completed server uploads in the default object store.
+- entries:
+    - interface: fivccliche.services.interfaces.storages.IStorageProvider
+      name: file
+  class: fivccliche.modules.storages.services.FileStorageProvider

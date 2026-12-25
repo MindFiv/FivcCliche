@@ -91,13 +91,11 @@ class OssStorage(IStorage):
     def _sign_get(
         self,
         object_key: str,
-        content_type: str,
         filename: str,
     ) -> StorageDownLink:
         quoted = quote(filename, safe="")
         # Aliyun OSS rejects GET overrides of Content-Type (EC 0017-00000902).
-        # Object Content-Type comes from the signed PUT. content_type stays on
-        # this helper because IStorage.download_async still requires it.
+        # Object Content-Type comes from the PUT.
         params = {
             "response-content-disposition": f"attachment; filename*=UTF-8''{quoted}",
         }
@@ -146,8 +144,26 @@ class OssStorage(IStorage):
         object_key: str,
         content_type: str,
         *,
+        content: bytes | None = None,
+        filename: str | None = None,
         is_public: bool = False,
-    ) -> StorageUpLink:
+    ) -> StorageUpLink | StorageDownLink:
+        if content is not None:
+            try:
+                await asyncio.to_thread(
+                    self._bucket.put_object,
+                    self._full_key(object_key),
+                    content,
+                    headers={
+                        "Content-Type": content_type,
+                        "x-oss-object-acl": "public-read" if is_public else "private",
+                    },
+                )
+            except oss2.exceptions.OssError as exc:
+                raise StorageError("OSS upload failed") from exc
+            return await self.download_async(
+                object_key, content_type=content_type, filename=filename, is_public=is_public
+            )
         return await asyncio.to_thread(
             self._sign_put, object_key, content_type, is_public=is_public
         )
@@ -156,13 +172,17 @@ class OssStorage(IStorage):
         self,
         object_key: str,
         *,
-        signed: bool = True,
-        content_type: str,
-        filename: str,
+        is_public: bool = False,
+        content_type: str | None = None,
+        filename: str | None = None,
     ) -> StorageDownLink:
-        if not signed:
+        if is_public:
             return self._public_url(object_key)
-        return await asyncio.to_thread(self._sign_get, object_key, content_type, filename)
+        return await asyncio.to_thread(
+            self._sign_get,
+            object_key,
+            filename if filename is not None else object_key.rsplit("/", 1)[-1],
+        )
 
     async def peek_async(self, object_key: str) -> StorageInfo | None:
         return await asyncio.to_thread(self._peek, object_key)

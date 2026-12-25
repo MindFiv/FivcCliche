@@ -55,6 +55,16 @@ Do not add get/list/count/delete wrappers around `get/list/count_user_scoped_asy
 
 Module `utils.py` stages writes (`session.add` / field assignment) and does not `commit`. The caller that opened the session (router, service, job, CLI) commits; refresh after commit when returning DB defaults.
 
+### Dependencies between business modules
+
+A module under `src/fivccliche/modules/` must not import a sibling module, including its ORM models, schemas, routers, or utilities (even for type checking). For a capability owned by another module, define a module-independent contract and its input/output types in `fivccliche.services.interfaces`, register the implementation with the service registry, and consume the contract instead of importing the implementation. Keep persistence and authorization decisions in the owning module. Put genuinely shared, module-independent helpers in `fivccliche.utils`; do not move business orchestration there to hide a cross-module dependency.
+
+The IGM workflow resolves the `file` component with `deps.get_storage_provider_async("file")`. It implements `IStorageProvider` in `modules/storages/services.py` and delegates object access to the default provider. Each successful direct upload is verified and committed as one `READY` file. A later failure does not roll back earlier files; the probe reports an error instead of returning a partial result. The workflow never imports the storage ORM.
+
+### Shared utility dependency direction
+
+Modules may import `fivccliche.utils`, and shared utilities may import contracts from `fivccliche.services.interfaces`. Nothing in `src/fivccliche/utils/`, including its subpackages, may import `fivccliche.modules`, even for type checking or through a re-export. Keep workflows that need module schemas, ORM models, or ownership queries in the owning module. For example, IGM generation lives in `modules/agent_configs/images.py`, not in shared utilities.
+
 ## Ownership
 
 User-scoped configs are either owned (`user_uuid` = the user) or global (`user_uuid is None`).

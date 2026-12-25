@@ -13,6 +13,7 @@ from fivccliche.services.interfaces.storages import (
     IStorage,
     IStorageProvider,
     StorageError,
+    StorageUpLink,
 )
 from fivccliche.utils.deps import (
     IUser,
@@ -30,9 +31,8 @@ router_files = APIRouter(tags=["files"], prefix="/files")
 router_folders = APIRouter(tags=["folders"], prefix="/folders")
 
 
-def _require_provider(
-    provider: IStorageProvider | None = Depends(get_storage_provider_async),
-) -> IStorageProvider:
+async def _require_provider() -> IStorageProvider:
+    provider = await get_storage_provider_async()
     if provider is None:
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -274,6 +274,8 @@ async def create_upload_async(
             "Could not sign storage upload",
         ) from exc
 
+    if not isinstance(signed, StorageUpLink):
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Expected storage upload link")
     metadata = row.to_schema().model_dump(mode="json")
     return schemas.StorageFileUploadSchema(
         **metadata,
@@ -474,7 +476,7 @@ async def get_file_url_async(
     try:
         link = await storage.download_async(
             row.object_key,
-            signed=not row.is_public,
+            is_public=row.is_public,
             content_type=row.content_type,
             filename=row.name,
         )

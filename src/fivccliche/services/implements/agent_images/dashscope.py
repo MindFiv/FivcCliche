@@ -1,6 +1,7 @@
 """Qwen text-to-image via the native DashScope HTTP API."""
 
 import asyncio
+import base64
 import ipaddress
 import json
 import re
@@ -17,9 +18,12 @@ from fivccliche.services.interfaces.agent_images import (
     IImageGenerator,
     IImageProvider,
     ImageGenerationEvent,
+    ImageInput,
     ImageOptions,
     ImageProviderError,
+    ImageURL,
 )
+from fivccliche.services.interfaces.storages import STORAGE_MAX_BYTES
 
 from .utils import read_response
 
@@ -113,7 +117,7 @@ async def _download_image(url: httpx.URL) -> bytes:
                     client,
                     "GET",
                     url.copy_with(host=address),
-                    20 * 1024 * 1024,
+                    STORAGE_MAX_BYTES,
                     headers={"Host": url.netloc},
                     extensions={"sni_hostname": hostname},
                 )
@@ -152,10 +156,25 @@ class _DashScopeImageGenerator(IImageGenerator):
             raise ValueError("Unsupported DashScope image options")
         return {"size": _SIZES[self.options.aspect_ratio], "n": self.options.count, **extra}
 
-    async def stream_async(self, prompt: str) -> AsyncIterator[ImageGenerationEvent]:
+    async def stream_async(
+        self, prompt: str, *, images: tuple[ImageInput, ...] = ()
+    ) -> AsyncIterator[ImageGenerationEvent]:
+        if images and not self.model.startswith("qwen-image-3.0"):
+            raise ValueError("Image references require a Qwen Image 3.0 model")
+        if len(images) > 3:
+            raise ValueError("Qwen Image supports at most three reference images")
+        content = []
+        for image in images:
+            if isinstance(image, ImageURL):
+                value = image.url
+            else:
+                encoded = base64.b64encode(image.data).decode("ascii")
+                value = f"data:{image.media_type};base64,{encoded}"
+            content.append({"image": value})
+        content.append({"text": prompt})
         body = {
             "model": self.model,
-            "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
+            "input": {"messages": [{"role": "user", "content": content}]},
             "parameters": self._parameters(),
         }
         headers = {"Authorization": f"Bearer {self.api_key}"}

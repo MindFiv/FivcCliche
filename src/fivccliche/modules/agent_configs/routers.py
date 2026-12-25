@@ -9,19 +9,20 @@ from fastapi import (
     Depends,
     HTTPException,
     Query,
-    responses,
-    status,
     WebSocket,
     WebSocketDisconnect,
+    responses,
+    status,
 )
+from fivcplayground.speeches import SpeechError, SpeechRecognizeOption, SpeechSynthesisOption
+from fivcplayground.tools import create_tool_retriever_async
 from pydantic import ValidationError
 from pydantic_strict_partial import create_partial_model
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from fivcplayground.tools import create_tool_retriever_async
-
+from fivccliche.modules.agent_configs import images
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
-from fivcplayground.speeches import SpeechError, SpeechRecognizeOption, SpeechSynthesisOption
+from fivccliche.utils import deps, sse
 from fivccliche.utils.deps import (
     IUser,
     get_authenticated_user_async,
@@ -30,10 +31,7 @@ from fivccliche.utils.deps import (
     get_db_session_async,
     get_speech_provider_async,
 )
-from fivccliche.utils import deps, images
 from fivccliche.utils.schemas import PaginatedResponse
-
-from fivccliche.services.interfaces.storages import IStorageProvider
 
 from . import models, schemas, utils
 from .filters import QuestionFilterSet, UserScopedEditableFilterSet, UserScopedReadableFilterSet
@@ -880,9 +878,11 @@ async def probe_tts_config_async(
             ) as synthesizer:
                 async for audio in synthesizer.stream_async(probe.text):
                     encoded = base64.b64encode(audio).decode("ascii")
-                    yield "data: " + json.dumps(
-                        {"event": "audio", "info": {"data_b64": encoded}}
-                    ) + "\n\n"
+                    yield (
+                        "data: "
+                        + json.dumps({"event": "audio", "info": {"data_b64": encoded}})
+                        + "\n\n"
+                    )
             yield "data: " + json.dumps({"event": "complete", "info": {}}) + "\n\n"
         except SpeechError as exc:
             yield (
@@ -1683,29 +1683,29 @@ async def delete_question_config_async(
     await session.commit()
 
 
-# Image configs and standalone generation
-router_image_configs = APIRouter(prefix="/configs/images", tags=["image_configs"])
+# IGM configs and standalone generation
+router_igms = APIRouter(prefix="/configs/igms", tags=["igm_configs"])
 
 
-@router_image_configs.post(
+@router_igms.post(
     "/",
     summary="Create a new image config for the authenticated user.",
-    response_model=schemas.UserImageSchema,
+    response_model=schemas.UserIGMSchema,
     status_code=status.HTTP_201_CREATED,
-    operation_id="create_image_config",
+    operation_id="create_igm_config",
 )
-async def create_image_config_async(
-    config_create: schemas.UserImageCreateSchema,
+async def create_igm_config_async(
+    config_create: schemas.UserIGMCreateSchema,
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ):
     owner_uuid = None if user.is_superuser else user.uuid
-    if await utils.config_id_exists_async(session, models.UserImage, config_create.id, owner_uuid):
+    if await utils.config_id_exists_async(session, models.UserIGM, config_create.id, owner_uuid):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"Image config '{config_create.id}' already exists",
+            detail=f"IGM config '{config_create.id}' already exists",
         )
-    config = models.UserImage(
+    config = models.UserIGM(
         **config_create.model_dump(
             exclude={"uuid", "user_uuid", "updated_user_uuid", "updated_at"}
         ),
@@ -1719,73 +1719,73 @@ async def create_image_config_async(
     return config.to_schema()
 
 
-@router_image_configs.get(
+@router_igms.get(
     "/",
     summary="List all image configs for the authenticated user.",
-    response_model=PaginatedResponse[schemas.UserImageSchema],
-    operation_id="list_image_configs",
+    response_model=PaginatedResponse[schemas.UserIGMSchema],
+    operation_id="list_igm_configs",
 )
-async def list_image_configs_async(
+async def list_igm_configs_async(
     skip: int = Query(0, ge=0),
     limit: int = Query(100, ge=1, le=1000),
     is_global: bool | None = Query(None),
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ) -> PaginatedResponse:
-    filters = UserScopedReadableFilterSet(models.UserImage.user_uuid, user.uuid, is_superuser=False)
+    filters = UserScopedReadableFilterSet(models.UserIGM.user_uuid, user.uuid, is_superuser=False)
     filters.parse(is_global=is_global)
     configs = await utils.list_user_scoped_async(
-        session, models.UserImage, filters=filters, skip=skip, limit=limit
+        session, models.UserIGM, filters=filters, skip=skip, limit=limit
     )
-    total = await utils.count_user_scoped_async(session, models.UserImage, filters=filters)
+    total = await utils.count_user_scoped_async(session, models.UserIGM, filters=filters)
     return PaginatedResponse(
         total=total,
         results=[config.to_schema() for config in configs],
     )
 
 
-@router_image_configs.get(
+@router_igms.get(
     "/{config_uuid}/",
     summary="Get an image config by ID for the authenticated user.",
-    response_model=schemas.UserImageSchema,
-    operation_id="get_image_config",
+    response_model=schemas.UserIGMSchema,
+    operation_id="get_igm_config",
 )
-async def get_image_config_async(
+async def get_igm_config_async(
     config_uuid: str,
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ):
     filters = UserScopedReadableFilterSet(
-        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+        models.UserIGM.user_uuid, user.uuid, is_superuser=user.is_superuser
     )
     config = await utils.get_user_scoped_async(
-        session, models.UserImage, filters=filters, config_uuid=config_uuid
+        session, models.UserIGM, filters=filters, config_uuid=config_uuid
     )
     if not config:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IGM config not found")
     return config.to_schema()
 
 
-@router_image_configs.patch(
+@router_igms.patch(
     "/{config_uuid}/",
     summary="Update an image config by ID for the authenticated user.",
-    response_model=schemas.UserImageSchema,
-    operation_id="update_image_config",
+    response_model=schemas.UserIGMSchema,
+    operation_id="update_igm_config",
 )
-async def update_image_config_async(
+async def update_igm_config_async(
     config_uuid: str,
-    config_update: create_partial_model(schemas.UserImageSchema),  # type: ignore[valid-type]
+    config_update: create_partial_model(schemas.UserIGMSchema),  # type: ignore[valid-type]
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ):
     filters = UserScopedEditableFilterSet(
-        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+        models.UserIGM.user_uuid, user.uuid, is_superuser=user.is_superuser
     )
     config = await utils.get_user_scoped_async(
-        session, models.UserImage, filters=filters, config_uuid=config_uuid
+        session, models.UserIGM, filters=filters, config_uuid=config_uuid
     )
     if not config:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IGM config not found")
     changes = config_update.model_dump(
         exclude_unset=True, exclude={"uuid", "user_uuid", "updated_user_uuid", "updated_at"}
     )
@@ -1797,10 +1797,10 @@ async def update_image_config_async(
         "id" in changes
         and changes["id"] != config.id
         and await utils.config_id_exists_async(
-            session, models.UserImage, changes["id"], config.user_uuid
+            session, models.UserIGM, changes["id"], config.user_uuid
         )
     ):
-        raise HTTPException(409, "Image config ID already exists")
+        raise HTTPException(409, "IGM config ID already exists")
     for key, value in changes.items():
         setattr(config, key, value)
     if config_update.api_key is not None:
@@ -1812,65 +1812,43 @@ async def update_image_config_async(
     return config.to_schema()
 
 
-@router_image_configs.delete(
+@router_igms.delete(
     "/{config_uuid}/",
     summary="Delete an image config by ID for the authenticated user.",
     status_code=status.HTTP_204_NO_CONTENT,
-    operation_id="delete_image_config",
+    operation_id="delete_igm_config",
 )
-async def delete_image_config_async(
+async def delete_igm_config_async(
     config_uuid: str,
     user: IUser = Depends(get_authenticated_user_async),
     session: AsyncSession = Depends(get_db_session_async),
 ) -> None:
     filters = UserScopedEditableFilterSet(
-        models.UserImage.user_uuid, user.uuid, is_superuser=user.is_superuser
+        models.UserIGM.user_uuid, user.uuid, is_superuser=user.is_superuser
     )
     config = await utils.get_user_scoped_async(
-        session, models.UserImage, filters=filters, config_uuid=config_uuid
+        session, models.UserIGM, filters=filters, config_uuid=config_uuid
     )
     if not config:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Image config not found")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="IGM config not found")
     await session.delete(config)
     await session.commit()
 
 
-router_images = APIRouter(prefix="/images", tags=["images"])
-
-
-@router_images.post("/generations/", operation_id="generate_images")
-async def generate_images_async(
-    request: schemas.ImageGenerateRequest,
-    user: IUser = Depends(get_authenticated_user_async),
-    storage: IStorageProvider | None = Depends(deps.get_storage_provider_async),
-) -> responses.StreamingResponse:
-    """Stream generation progress and persist completed images to user storage."""
-
-    return responses.StreamingResponse(
-        images.stream_image_sse_async(
-            images.stream_images_async(user.uuid, request, storage, image_id=request.image_id)
-        ),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-@router_image_configs.post("/{config_uuid}/probe/", operation_id="probe_image_config")
-async def probe_image_config_async(
+@router_igms.post(
+    "/{config_uuid}/probe/",
+    operation_id="probe_igm_config",
+)
+async def probe_igm_config_async(
     config_uuid: str,
-    request: schemas.ImageRequest,
+    request: schemas.IGMGenerateReqSchema,
     user: IUser = Depends(get_authenticated_user_async),
-    storage: IStorageProvider | None = Depends(deps.get_storage_provider_async),
 ) -> responses.StreamingResponse:
     """Stream a probe and persist completed images to user storage."""
 
     return responses.StreamingResponse(
-        images.stream_image_sse_async(
-            images.stream_images_async(user.uuid, request, storage, config_uuid=config_uuid)
+        sse.stream_sse_async(
+            images.stream_images_async(user.uuid, request, config_uuid=config_uuid)
         ),
         media_type="text/event-stream",
         headers={

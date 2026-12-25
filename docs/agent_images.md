@@ -3,21 +3,23 @@
 The image module treats generation as a provider-backed capability. It has two
 entry points:
 
-- `POST /api/images/generations/` for a direct application request. It returns
+- `POST /api/configs/igms/{config_uuid}/probe/` for direct generation using that exact readable configuration. It returns
   Server-Sent Events (`text/event-stream`): `progress` events identify starting,
   provider generation, and storage phases; the final `complete` event contains
   stored file UUIDs and metadata; failures are returned as an `error` event.
   While generation is idle the stream emits SSE comments (`: keepalive`) so
-  HTTP/2 gateways do not drop the connection. The same stream is used by
-  `POST /api/configs/images/{uuid}/probe/`.
+  HTTP/2 gateways do not drop the connection.
 - `ImageGenerate` as a configured Agent Tool. Add a tool config whose function
-  is `fivccliche.modules.agent_chats.tools.ImageGenerate`.
+  is `fivccliche.modules.agent_configs.tools.ImageGenerate`.
+
+The IGM probe and the agent image tool share the generation workflow in `src/fivccliche/modules/agent_configs/images.py`. It resolves model configuration and persists generated files; these are module responsibilities, not shared utility functions.
+
+The IGM workflow resolves the `file` component with `deps.get_storage_provider_async("file")`. It implements `IStorageProvider` in `modules/storages/services.py` and delegates object access to the default provider. Each successful direct upload is verified and committed as one `READY` file. A later failure does not roll back earlier files; the probe reports an error instead of returning a partial result. The workflow never imports the storage ORM.
 
 The request is intentionally provider-neutral:
 
 ```json
 {
-  "image_id": "default",
   "prompt": "a white rabbit sitting on the moon, watercolor",
   "aspect_ratio": "1:1",
   "count": 1,
@@ -30,7 +32,7 @@ characters, `_`, `-`, and `.`, separated by `/`. It overrides the configured
 prefix for that request. The resulting object key is:
 
 ```text
-users/{user_uuid}/{key_prefix}/{file_uuid}
+users/{user_uuid}/{key_prefix}/{object_uuid}
 ```
 
 The prefix is passed to `IStorageProvider.get_storage` through the existing
@@ -39,7 +41,7 @@ Aliyun OSS without exposing bucket credentials or vendor URLs to the caller.
 
 ## Configuration
 
-Image configs are user-or-global rows at `/api/configs/images/`:
+The Agent tool selects an image generation model configuration (`UserIGM`) by `model_id`, which matches its `id` (for example `qwen`), not its upstream `model` (for example `qwen-image-3.0`). IGM configs are user-or-global rows at `/api/configs/igms/`:
 
 ```json
 {
@@ -61,13 +63,12 @@ over a global config for that user. The current built-in adapters are:
 `IImageProvider` creates a platform-specific `IImageGenerator`. The generator
 owns its `ImageOptions` and exposes `stream_async(prompt)`, yielding provider
 progress when available and one encoded image event per result. Provider-specific
-options belong in `extra`; adapters reject unknown options. Both adapters support
-text-to-image only. The synchronous OpenAI adapter yields images without
+options belong in `extra`; adapters reject unknown options. Both adapters support text-to-image. Qwen Image 3.0 also accepts ordered reference images. The synchronous OpenAI adapter yields images without
 inventing progress percentages.
 
 ### Qwen Image (DashScope)
 
-Create a config with `POST /api/configs/images/`:
+Create a config with `POST /api/configs/igms/`:
 
 ```json
 {
@@ -80,7 +81,7 @@ Create a config with `POST /api/configs/images/`:
 }
 ```
 
-Set `"image_id": "qwen"` in the generation request or in the `ImageGenerate`
+Set `"model_id": "qwen"` in the `ImageGenerate`
 tool construction context (not in the tool call arguments).
 The platform name is `dashscope`, not `qwen`. Omit `base_url` for Beijing, or
 set it to `https://dashscope-intl.aliyuncs.com` for Singapore. Workspace URLs
@@ -109,24 +110,40 @@ for downloads. Deployments must allow direct outbound HTTPS to the result CDN.
 
 ## Shared orchestration
 
-`fivccliche.utils.images` owns the generation workflow shared by HTTP generation,
-config probes, and the Agent tool, following the orchestration in `utils/chats`.
+`fivccliche.modules.agent_configs.images` owns the generation workflow shared by the config probe and the Agent tool, following the orchestration in `utils/chats`.
 `stream_images_async` resolves configuration, relays generator events, validates
-images, and persists completed files. `generate_images_async` consumes that stream
-for the Agent tool. Configuration lookup SQL stays in `agent_configs/utils.py`.
+images, and persists completed files. The Agent tool consumes the final result directly; the probe uses
+`utils/sse.py` for HTTP framing and keepalives. Configuration lookup SQL stays in `agent_configs/utils.py`.
 Platform generators remain independent of storage.
 
 ## Storage lifecycle
 
-The server validates the returned bytes with Pillow, creates `StorageFile`
-rows as `PENDING`, uploads through the configured storage provider, verifies the
-object with `HEAD`, and only then transitions rows to `READY`. A failed upload
-or verification leaves a `PENDING` row for the existing storage cleanup job.
+The server validates the returned bytes with Pillow. The `file` provider uploads each
+object, checks its size and content type with `HEAD`, then creates its `READY` row.
+The returned `file_uuid` identifies that database row, not the object key.
+An upload or verification failure creates no row for that object.
 Only the application/API orchestration layer knows about storage. The generator
 returns progress and image bytes without a Storage dependency. The HTTP API
 consumes the stream, stores each completed batch, and then emits file UUIDs plus
 MIME type and dimensions, never Base64 or a vendor's expiring URL. The Agent
 Tool consumes the same stream and returns the same stored-file references.
 
-Run `fivccliche migrate` after upgrading so the `user_image` table is created;
-this project uses SQLModel `create_all` and does not ship Alembic migrations.
+On upgrade, stop the old application and run `fivccliche migrate` before serving requests.
+It renames the existing `user_image` table to `user_igm` in place, preserving config UUIDs,
+ownership and credentials. Fresh installs create `user_igm` directly. If both tables already
+exist, migration stops rather than guessing how to merge them.
+
+Client change: use `model_id` instead of `image_id` in stored
+`ImageGenerate` tool contexts, and `/api/configs/igms/` instead of `/api/configs/images/`
+for config CRUD and probes. For direct generation use the configuration probe instead of the standalone generation endpoint. Do not send `model_id` in its body. Returned file UUIDs are unchanged.
+
+
+## Ordered reference images
+
+The IGM probe accepts the existing JSON body plus an optional `images` array. With no references it uses the original text-only path. Qwen Image 3.0 (including Pro) accepts up to three references in order. Other adapters reject nonempty references rather than silently ignoring them. `count` still controls the number of outputs.
+
+```json
+{"prompt":"Put the subject of image 1 in the scene from image 2","images":[{"type":"url","url":"https://cdn.example.com/subject.jpg"},{"type":"base64","media_type":"image/png","data":"<raw Base64>"}]}
+```
+
+Only JSON is supported: encode local files as raw Base64. Reference order follows the array. HTTPS URLs must be reachable by the model service (this application does not fetch input URLs). Local PNG, JPEG and WebP inputs are decoded and checked: at most 4 MiB each, 10 MiB combined, 16,777,216 pixels each, no animations. SSE and private output storage are unchanged.

@@ -32,3 +32,11 @@ HTTP list/filter models belong in that module's `filters.py` as a `FilterSet` su
 User-scoped config HTTP CRUD is hand-written FastAPI handlers in [`agent_configs/routers.py`](src/fivccliche/modules/agent_configs/routers.py), same as `users`, `agent_chats`, and `agent_memories`. Extra routes (for example tools `index` / `probe`) live on the same routers. Shared SQL used by routers and playground repositories lives in that module's `utils.py`. Do not import SQL from `routers.py`. Do not `commit` inside module `utils.py`.
 
 `api_key` is write-only via `Field(exclude=True)` on the schema (see [`src/fivccliche/modules/agent_configs/schemas.py`](src/fivccliche/modules/agent_configs/schemas.py)).
+
+## Cross-module imports
+
+Do not import sibling business modules under `src/fivccliche/modules/`. Use a registered service through `services.interfaces` for shared capabilities, or root `utils` for module-independent helpers. See [Dependencies between business modules](docs/architecture.md#dependencies-between-business-modules).
+
+## Shared utility imports
+
+Never import `fivccliche.modules` from `src/fivccliche/utils/` or its subpackages. Imports from `fivccliche.services.interfaces` are allowed. Keep module-dependent orchestration in its owning module; see [Module layering](docs/architecture.md#module-layering).

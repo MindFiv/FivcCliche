@@ -1,4 +1,6 @@
 from abc import abstractmethod
+from dataclasses import dataclass, field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from fivcglue import IComponent
 
@@ -23,8 +25,25 @@ from fivcplayground.agents import (
 )
 
 
+@dataclass(frozen=True)
+class VoiceModelSettings:
+    """Internal configuration for a readable voice model (not an HTTP response)."""
+
+    id: str
+    model_type: str
+    model: str
+    base_url: str | None
+    api_key: str | None = field(repr=False)
+
+
 class IUserConfigProvider(IComponent):
     """IUserConfigProvider is an interface for defining user config providers."""
+
+    @abstractmethod
+    async def get_voice_settings_async(
+        self, session: AsyncSession, user_uuid: str, *, is_superuser: bool, asr_id: str, tts_id: str
+    ) -> tuple[VoiceModelSettings | None, VoiceModelSettings | None]:
+        """Look up both realtime voice models using the caller's visibility scope."""
 
     @abstractmethod
     def get_embedding_repository(

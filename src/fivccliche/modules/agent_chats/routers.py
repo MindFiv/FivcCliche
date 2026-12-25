@@ -74,11 +74,8 @@ async def _load_realtime_voice_setup(
 ) -> tuple[Any, Any]:
     from fivcplayground.speeches import SpeechRecognizeOption, SpeechSynthesisOption
 
-    from fivccliche.modules.agent_configs.filters import UserScopedReadableFilterSet
-    from fivccliche.modules.agent_configs.models import UserASR, UserTTS
-    from fivccliche.modules.agent_configs.utils import get_user_scoped_async
     from fivccliche.utils.chats.speeches import INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE
-    from fivccliche.utils.deps import get_speech_provider_async
+    from fivccliche.utils.deps import get_config_provider_async, get_speech_provider_async
 
     extra = agent_extra or {}
     stt_id = start_frame.get("stt_id") or extra.get("stt_id") or "realtime"
@@ -90,21 +87,9 @@ async def _load_realtime_voice_setup(
             close_code=1003,
         )
 
-    asr = await get_user_scoped_async(
-        session,
-        UserASR,
-        filters=UserScopedReadableFilterSet(
-            UserASR.user_uuid, user.uuid, is_superuser=user.is_superuser
-        ),
-        config_id=stt_id,
-    )
-    tts = await get_user_scoped_async(
-        session,
-        UserTTS,
-        filters=UserScopedReadableFilterSet(
-            UserTTS.user_uuid, user.uuid, is_superuser=user.is_superuser
-        ),
-        config_id=tts_id,
+    config_provider = await get_config_provider_async()
+    asr, tts = await config_provider.get_voice_settings_async(
+        session, user.uuid, is_superuser=user.is_superuser, asr_id=stt_id, tts_id=tts_id
     )
     if asr is None:
         raise VoiceSetupError(

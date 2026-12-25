@@ -438,15 +438,15 @@ async def update_skill_config_async(
     return config
 
 
-async def resolve_image_config_async(
-    session: AsyncSession, user_uuid: str, *, image_id: str, config_uuid: str | None
-) -> models.UserImage | None:
+async def resolve_igm_config_async(
+    session: AsyncSession, user_uuid: str, *, model_id: str, config_uuid: str | None
+) -> models.UserIGM | None:
     """Probes pin a UUID; normal calls prefer a personal ID over the shared default."""
-    filters = UserScopedReadableFilterSet(models.UserImage.user_uuid, user_uuid, is_superuser=False)
+    filters = UserScopedReadableFilterSet(models.UserIGM.user_uuid, user_uuid, is_superuser=False)
     if config_uuid is not None:
         return await get_user_scoped_async(
-            session, models.UserImage, filters=filters, config_uuid=config_uuid
+            session, models.UserIGM, filters=filters, config_uuid=config_uuid
         )
-    statement = filters.filter(select(models.UserImage).where(models.UserImage.id == image_id))
-    statement = statement.order_by(col(models.UserImage.user_uuid).is_(None)).limit(1)
+    statement = filters.filter(select(models.UserIGM).where(models.UserIGM.id == model_id))
+    statement = statement.order_by(col(models.UserIGM.user_uuid).is_(None)).limit(1)
     return (await session.execute(statement)).scalar_one_or_none()

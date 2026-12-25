@@ -30,7 +30,11 @@ class FakeConfig:
 class FakeS3Client:
     def __init__(self) -> None:
         self.objects: dict[str, dict[str, Any]] = {}
+        self.puts = []
         self.delete_errors: set[str] = set()
+
+    async def put_object(self, **params):
+        self.puts.append((params["Key"], params["Body"], params["ContentType"], params["ACL"]))
 
     def generate_presigned_url(self, *args: Any, **kwargs: Any) -> str:
         # Mirror boto3: positional ClientMethod, keyword Params / ExpiresIn.
@@ -106,7 +110,7 @@ async def test_provider_signs_put_and_get() -> None:
 
     signed_get = await storage.download_async(
         "storages/a",
-        signed=True,
+        is_public=False,
         content_type="text/plain",
         filename="demo.txt",
     )
@@ -117,7 +121,7 @@ async def test_provider_signs_put_and_get() -> None:
 
     public_get = await storage.download_async(
         "storages/a",
-        signed=False,
+        is_public=True,
         content_type="text/plain",
         filename="demo.txt",
     )
@@ -174,7 +178,7 @@ async def test_aws_style_public_url_without_endpoint() -> None:
     assert storage is not None
     link = await storage.download_async(
         "storages/a",
-        signed=False,
+        is_public=True,
         content_type="text/plain",
         filename="demo.txt",
     )
@@ -197,3 +201,18 @@ async def test_key_prefix_is_applied_to_backend_keys() -> None:
     assert head is not None
     await storage.delete_async("file-uuid")
     assert "users/u1/file-uuid" not in client.objects
+
+
+@pytest.mark.parametrize("public", [False, True])
+async def test_direct_upload_returns_download_link(public):
+    backend = FakeS3Client()
+    storage = make_provider(configured_values(), backend).get_storage(key_prefix="nested")
+    link = await storage.upload_async("folder/a b.txt", "text/plain", content=b"", is_public=public)
+    assert backend.puts == [
+        ("nested/folder/a b.txt", b"", "text/plain", "public-read" if public else "private")
+    ]
+    assert link.method == "GET"
+    assert (link.expires_at is None) == public
+    if not public:
+        assert "filename*=UTF-8''a%20b.txt" in link.url
+    assert (await storage.download_async("folder/key")).expires_at is not None

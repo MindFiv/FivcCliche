@@ -6,7 +6,7 @@ from typing import Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-MAX_FILE_BYTES = 20 * 1024 * 1024
+from fivccliche.services.interfaces.storages import STORAGE_MAX_BYTES
 
 STORAGE_TYPES: dict[str, str] = {
     ".gif": "image/gif",
@@ -100,7 +100,7 @@ class StorageFileCreateSchema(BaseModel):
 
     name: str = Field(min_length=1, max_length=255)
     content_type: str = Field(min_length=3, max_length=255)
-    byte_size: int = Field(gt=0, le=MAX_FILE_BYTES)
+    byte_size: int = Field(gt=0, le=STORAGE_MAX_BYTES)
     is_public: bool = False
     folder_uuid: str | None = None
 

@@ -251,10 +251,10 @@ acquires `chats:message:{uuid}`, then hands the socket to
 
 ## Agent tool
 
-Callable class in `src/fivccliche/modules/agent_chats/tools.py`. Attach it with
+Callable class in `src/fivccliche/modules/agent_configs/tools.py`. Attach it with
 a tool config (`transport=function`) whose `functions` point at the dotted path:
 
-- `fivccliche.modules.agent_chats.tools.SpeechTranscribe`
+- `fivccliche.modules.agent_configs.tools.SpeechTranscribe`
 
 `SpeechTranscribe` takes `**context` (expects `user_uuid`; optional `asr_id`,
 default `"default"`). It loads that UserASR row, calls
