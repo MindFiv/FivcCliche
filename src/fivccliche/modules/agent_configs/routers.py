@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fivccliche.modules.agent_configs import images
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
 from fivccliche.utils import deps, sse
+from fivccliche.utils.prompt_templates import validate_agent_prompt_templates
 from fivccliche.utils.deps import (
     IUser,
     get_authenticated_user_async,
@@ -54,6 +55,16 @@ def _reject_frozen_agent_delete(config, _user) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agent config is frozen and cannot be deleted",
         )
+
+
+def _validate_agent_prompt_or_422(system_prompt, extra) -> None:
+    try:
+        validate_agent_prompt_templates(system_prompt, extra)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
 
 
 def _decode_audio_b64(data_b64: str) -> bytes:
@@ -1097,6 +1108,7 @@ async def create_agent_config_async(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Agent config '{config_create.id}' already exists",
         )
+    _validate_agent_prompt_or_422(config_create.system_prompt, config_create.extra)
     config = await utils.create_agent_config_async(
         session,
         owner_uuid,
@@ -1176,6 +1188,12 @@ async def update_agent_config_async(
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent config not found")
     _reject_frozen_agent_update(config, config_update, user)
+    fields_set: set[str] = getattr(config_update, "model_fields_set", set())
+    next_prompt = (
+        config_update.system_prompt if "system_prompt" in fields_set else config.system_prompt
+    )
+    next_extra = config_update.extra if "extra" in fields_set else config.extra
+    _validate_agent_prompt_or_422(next_prompt, next_extra)
     config = await utils.update_agent_config_async(
         session, config, config_update, updated_user_uuid=user.uuid
     )

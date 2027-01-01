@@ -212,7 +212,9 @@ class TestUserChatRun:
         provider.get_model_backend.return_value = Mock()
         provider.get_model_repository.return_value = Mock()
         provider.get_agent_backend.return_value = Mock()
-        provider.get_agent_repository.return_value = Mock()
+        agent_repo = Mock()
+        agent_repo.get_agent_config_async = AsyncMock(return_value=None)
+        provider.get_agent_repository.return_value = agent_repo
         provider.get_tool_backend.return_value = Mock()
         provider.get_tool_repository.return_value = Mock()
         provider.get_embedding_backend.return_value = Mock()
@@ -485,3 +487,110 @@ class TestUserChatRun:
                     pass
 
         mutex.release_async.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @patch(f"{_QUERY}.create_skill_retriever_async")
+    @patch(f"{_QUERY}.create_tool_retriever_async")
+    @patch(f"{_QUERY}.create_agent_async")
+    async def test_stream_fills_context_defaults_from_agent_extra(
+        self, mock_create_agent, mock_create_tool_retriever, mock_create_skill_retriever
+    ):
+        run_kwargs = {}
+        mock_create_agent.return_value = self._make_agent(
+            [(AgentRunEvent.FINISH, self._make_run_mock("defaults"))], run_kwargs
+        )
+        mock_create_tool_retriever.return_value = AsyncMock()
+        mock_create_skill_retriever.return_value = AsyncMock()
+        config_provider = self._make_mock_config_provider()
+        agent_repo = Mock()
+        agent_repo.get_agent_config_async = AsyncMock(
+            return_value=Mock(
+                system_prompt="temperament ${avatar_temperament}",
+                extra={"context_defaults": {"avatar_temperament": "安静陪伴"}},
+            )
+        )
+        config_provider.get_agent_repository.return_value = agent_repo
+        user = self._make_mock_user()
+
+        with _patch_query_providers(config_provider, self._make_mock_chat_provider()):
+            stream = self._start_query(
+                user,
+                chat_uuid="chat-defaults",
+                query="hello",
+            )
+            async for _event in stream:
+                pass
+
+        assert run_kwargs["context"]["avatar_temperament"] == "安静陪伴"
+
+    @pytest.mark.asyncio
+    @patch(f"{_QUERY}.create_skill_retriever_async")
+    @patch(f"{_QUERY}.create_tool_retriever_async")
+    @patch(f"{_QUERY}.create_agent_async")
+    async def test_stream_fails_when_prompt_placeholder_missing(
+        self, mock_create_agent, mock_create_tool_retriever, mock_create_skill_retriever
+    ):
+        mock_create_agent.return_value = self._make_agent([], {})
+        mock_create_tool_retriever.return_value = AsyncMock()
+        mock_create_skill_retriever.return_value = AsyncMock()
+        config_provider = self._make_mock_config_provider()
+        agent_repo = Mock()
+        agent_repo.get_agent_config_async = AsyncMock(
+            return_value=Mock(system_prompt="temperament ${avatar_temperament}", extra=None)
+        )
+        config_provider.get_agent_repository.return_value = agent_repo
+
+        with _patch_query_providers(config_provider, self._make_mock_chat_provider()):
+            stream = self._start_query(
+                self._make_mock_user(),
+                chat_uuid="chat-missing",
+                query="hello",
+            )
+            with pytest.raises(ValueError, match="avatar_temperament"):
+                async for _event in stream:
+                    pass
+        mock_create_agent.assert_not_called()
+
+    @pytest.mark.asyncio
+    @patch(f"{_QUERY}.get_chat_context_enricher_async")
+    @patch(f"{_QUERY}.create_skill_retriever_async")
+    @patch(f"{_QUERY}.create_tool_retriever_async")
+    @patch(f"{_QUERY}.create_agent_async")
+    async def test_stream_enricher_overrides_forged_chat_context(
+        self,
+        mock_create_agent,
+        mock_create_tool_retriever,
+        mock_create_skill_retriever,
+        mock_get_enricher,
+    ):
+        run_kwargs = {}
+        mock_create_agent.return_value = self._make_agent(
+            [(AgentRunEvent.FINISH, self._make_run_mock("enricher"))], run_kwargs
+        )
+        mock_create_tool_retriever.return_value = AsyncMock()
+        mock_create_skill_retriever.return_value = AsyncMock()
+        enricher = Mock()
+        enricher.enrich_async = AsyncMock(return_value={"avatar_temperament": "安静"})
+        mock_get_enricher.return_value = enricher
+        config_provider = self._make_mock_config_provider()
+        agent_repo = Mock()
+        agent_repo.get_agent_config_async = AsyncMock(
+            return_value=Mock(
+                system_prompt="temperament ${avatar_temperament}",
+                extra={"context_defaults": {"avatar_temperament": "安静陪伴"}},
+            )
+        )
+        config_provider.get_agent_repository.return_value = agent_repo
+
+        with _patch_query_providers(config_provider, self._make_mock_chat_provider()):
+            stream = self._start_query(
+                self._make_mock_user(),
+                chat_uuid="chat-enricher",
+                query="hello",
+                context={"avatar_temperament": "伪造"},
+            )
+            async for _event in stream:
+                pass
+
+        assert run_kwargs["context"]["avatar_temperament"] == "安静"
+        enricher.enrich_async.assert_awaited_once()

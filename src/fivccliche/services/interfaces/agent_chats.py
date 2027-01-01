@@ -37,6 +37,20 @@ class IUserChatProvider(IComponent):
         """Return a copy of ``context`` with ``user_uuid`` and ``**kwargs`` merged in."""
 
 
+class IChatContextEnricher(IComponent):
+    """Optional per-turn chat context values supplied by the product."""
+
+    @abstractmethod
+    async def enrich_async(
+        self,
+        user_uuid: str,
+        *,
+        chat_uuid: str,
+        agent_id: str,
+    ) -> dict[str, str]:
+        """Return string context values for this chat turn."""
+
+
 class IUserChatRun(ABC):
     """One agent turn bound to a user chat."""
 

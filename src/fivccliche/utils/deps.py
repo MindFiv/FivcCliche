@@ -10,7 +10,11 @@ from fivcglue.interfaces import configs, mutexes
 from sqlalchemy.ext.asyncio.session import AsyncSession
 
 from fivccliche.services.implements import service_site
-from fivccliche.services.interfaces.agent_chats import IUserChatProvider, IUserChatRunProvider
+from fivccliche.services.interfaces.agent_chats import (
+    IChatContextEnricher,
+    IUserChatProvider,
+    IUserChatRunProvider,
+)
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
 from fivccliche.services.interfaces.agent_images import IImageProvider
 from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
@@ -51,6 +55,10 @@ default_chat_provider: LazyValue[IUserChatProvider] = LazyValue(
 
 default_chat_run_provider: LazyValue[IUserChatRunProvider] = LazyValue(
     lambda: query_component(cast(IComponentSite, service_site), IUserChatRunProvider)
+)
+
+default_chat_context_enricher: LazyValue[IChatContextEnricher | None] = LazyValue(
+    lambda: query_component(cast(IComponentSite, service_site), IChatContextEnricher)
 )
 
 default_memory_provider: LazyValue[IUserMemoryProvider | None] = LazyValue(
@@ -277,6 +285,11 @@ async def get_chat_provider_async() -> IUserChatProvider:
 async def get_chat_run_provider_async() -> IUserChatRunProvider:
     """Get the user chat run provider for dependency injection."""
     return cast(IUserChatRunProvider, default_chat_run_provider())
+
+
+async def get_chat_context_enricher_async() -> IChatContextEnricher | None:
+    """Return the optional chat context enricher, or None if not registered."""
+    return cast("IChatContextEnricher | None", default_chat_context_enricher())
 
 
 async def get_memory_provider_async() -> IUserMemoryProvider | None:

@@ -195,7 +195,7 @@ async def test_process_chat_voice_sends_ready_and_runs_agent():
 
     agent = MagicMock()
     agent.run_async = AsyncMock(return_value=MagicMock())
-    agent_config = MagicMock(model_id="llm-1", extra=None)
+    agent_config = MagicMock(model_id="llm-1", extra=None, system_prompt=None)
     model_config = MagicMock(provider="openai", extra=None)
 
     config_provider = MagicMock()
@@ -301,6 +301,7 @@ async def test_process_chat_voice_e2e_mode_skips_stt_tts_vad():
         name="text-agent",
         model_id="text-llm",
         extra={"e2e_id": "omni-realtime-llm"},
+        system_prompt=None,
         tool_ids=None,
         skill_ids=None,
         response_model=None,
@@ -400,6 +401,7 @@ async def test_process_chat_voice_missing_e2e_model_config_fails():
     agent_config = MagicMock(
         model_id="text-llm",
         extra={"e2e_id": "missing-omni"},
+        system_prompt=None,
     )
 
     config_provider = MagicMock()
@@ -426,3 +428,77 @@ async def test_process_chat_voice_missing_e2e_model_config_fails():
     channel.fail_async.assert_awaited_once()
     assert channel.fail_async.await_args.kwargs["code"] == "model_not_found"
     assert channel.fail_async.await_args.kwargs["close_code"] == 4404
+
+
+@pytest.mark.asyncio
+async def test_process_chat_voice_fills_context_defaults():
+    channel = MagicMock()
+    channel.socket = MagicMock(name="channel.socket")
+    channel.send_json_async = AsyncMock()
+    channel.mark_prepared = MagicMock()
+    channel.begin_streaming = MagicMock()
+    channel.fail_async = AsyncMock(side_effect=AssertionError("fail_async should not be called"))
+
+    recognizer = MagicMock(id="asr")
+    recognizer.get_option.return_value = MagicMock(format="pcm", sample_rate=16000)
+    synthesizer = MagicMock(id="tts")
+    synthesizer.get_option.return_value = MagicMock(format="pcm", sample_rate=24000)
+
+    agent = MagicMock()
+    agent.run_async = AsyncMock(return_value=MagicMock())
+    agent_config = MagicMock(
+        model_id="llm-1",
+        extra={"context_defaults": {"avatar_temperament": "安静陪伴"}},
+        system_prompt="temperament ${avatar_temperament}",
+    )
+    model_config = MagicMock(provider="openai", extra=None)
+
+    config_provider = MagicMock()
+    model_repo = MagicMock()
+    model_repo.get_model_config_async = AsyncMock(return_value=model_config)
+    agent_repo = MagicMock()
+    agent_repo.get_agent_config_async = AsyncMock(return_value=agent_config)
+    config_provider.get_model_repository.return_value = model_repo
+    config_provider.get_agent_repository.return_value = agent_repo
+    config_provider.get_embedding_repository.return_value = MagicMock()
+    config_provider.get_embedding_backend.return_value = MagicMock()
+    config_provider.get_tool_repository.return_value = MagicMock()
+    config_provider.get_skill_repository.return_value = MagicMock()
+
+    chat_provider = MagicMock()
+    chat_provider.get_chat_context.return_value = {"user_uuid": "user-1"}
+    chat_provider.get_chat_repository.return_value = MagicMock()
+
+    mutex = MagicMock()
+    mutex.acquire_async = AsyncMock(return_value=True)
+    mutex.release_async = AsyncMock()
+
+    with (
+        patch(
+            "fivccliche.utils.chats.speeches.create_agent_async",
+            new=AsyncMock(return_value=agent),
+        ),
+        patch(
+            "fivccliche.utils.chats.speeches.create_tool_retriever_async",
+            new=AsyncMock(return_value=MagicMock(tools={})),
+        ),
+        patch(
+            "fivccliche.utils.chats.speeches.create_skill_retriever_async",
+            new=AsyncMock(return_value=MagicMock()),
+        ),
+        patch("fivccliche.utils.chats.speeches.FastAPIWebsocketTransport"),
+        patch("fivccliche.utils.chats.speeches.SileroVADAnalyzer"),
+    ):
+        await process_chat_speech_async(
+            channel=channel,
+            user=MagicMock(uuid="user-1"),
+            chat=_chat_session(),
+            stt=recognizer,
+            tts=synthesizer,
+            mutex=mutex,
+            timeout=timedelta(minutes=5),
+            config_provider=config_provider,
+            chat_provider=chat_provider,
+        )
+
+    assert agent.run_async.await_args.kwargs["context"]["avatar_temperament"] == "安静陪伴"

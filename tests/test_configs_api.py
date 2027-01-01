@@ -1926,6 +1926,59 @@ class TestAgentConfigAPI:
         data = response.json()
         assert data["skill_ids"] == skill_ids
 
+    def test_create_agent_rejects_undeclared_placeholder(self, client: TestClient, auth_token: str):
+        response = client.post(
+            "/configs/agents/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "agent-avatar",
+                "model_id": "model123",
+                "system_prompt": "You are ${avatar_name}",
+            },
+        )
+        assert response.status_code == 422
+
+    def test_create_agent_accepts_declared_placeholder(self, client: TestClient, auth_token: str):
+        response = client.post(
+            "/configs/agents/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "agent-avatar-ok",
+                "model_id": "model123",
+                "system_prompt": "You are ${avatar_name}, now ${time}",
+                "extra": {"context_defaults": {"avatar_name": "月兔"}},
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["extra"]["context_defaults"]["avatar_name"] == "月兔"
+
+    def test_update_agent_rejects_undeclared_placeholder(self, client: TestClient, auth_token: str):
+        create_response = client.post(
+            "/configs/agents/",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={
+                "id": "agent-avatar-patch",
+                "model_id": "model123",
+                "system_prompt": "now ${time}",
+            },
+        )
+        assert create_response.status_code == 201
+        config_uuid = create_response.json()["uuid"]
+
+        keep_response = client.patch(
+            f"/configs/agents/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"description": "still timed"},
+        )
+        assert keep_response.status_code == 200
+
+        response = client.patch(
+            f"/configs/agents/{config_uuid}",
+            headers={"Authorization": f"Bearer {auth_token}"},
+            json={"system_prompt": "You are ${avatar_name}"},
+        )
+        assert response.status_code == 422
+
 
 class TestToolConfigAPI:
     """Test cases for Tool Config API endpoints."""

@@ -21,7 +21,12 @@ from fivccliche.services.interfaces.agent_chats import IUserChatProvider
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
 from fivccliche.services.interfaces.auth import IUser
 from fivccliche.utils.chats.channels import ChatChannel
-from fivccliche.utils.deps import get_chat_provider_async, get_config_provider_async
+from fivccliche.utils.chats.context import assemble_chat_run_context_async
+from fivccliche.utils.deps import (
+    get_chat_context_enricher_async,
+    get_chat_provider_async,
+    get_config_provider_async,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -179,10 +184,15 @@ async def process_chat_speech_async(
         space_id=user.uuid,
     )
 
-    context = chat_provider.get_chat_context(
+    context = await assemble_chat_run_context_async(
+        chat_provider=chat_provider,
         user_uuid=user.uuid,
-        context=chat.context,
         chat_uuid=chat.id,
+        agent_id=chat.agent_id,
+        persisted_context=chat.context,
+        system_prompt=agent_config.system_prompt,
+        extra=agent_config.extra,
+        enricher=await get_chat_context_enricher_async(),
     )
     chat_repository = chat_provider.get_chat_repository(user_uuid=user.uuid)
 
