@@ -19,9 +19,14 @@ from pipecat.transports.websocket.fastapi import (
 
 from fivccliche.services.interfaces.agent_chats import IUserChatProvider
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
+from fivccliche.services.interfaces.agent_contexts import IUserContextProvider
 from fivccliche.services.interfaces.auth import IUser
 from fivccliche.utils.chats.channels import ChatChannel
-from fivccliche.utils.deps import get_chat_provider_async, get_config_provider_async
+from fivccliche.utils.deps import (
+    get_chat_provider_async,
+    get_config_provider_async,
+    get_context_provider_async,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +45,7 @@ async def process_chat_speech_async(
     timeout: timedelta = timedelta(minutes=5),
     config_provider: IUserConfigProvider | None = None,
     chat_provider: IUserChatProvider | None = None,
+    context_provider: IUserContextProvider | None = None,
 ) -> None:
     """Send ``ready``, then run a Pipecat Protobuf WebSocket pipeline until disconnect.
 
@@ -184,6 +190,22 @@ async def process_chat_speech_async(
         context=chat.context,
         chat_uuid=chat.id,
     )
+    if context_provider is None:
+        context_provider = await get_context_provider_async()
+    if context_provider is not None:
+        try:
+            context_repository = context_provider.get_context_repository(user_uuid=user.uuid)
+            for user_context in await context_repository.list_contexts_async(
+                agent_id=chat.agent_id
+            ):
+                context.update(await user_context(**{**context, "agent_id": chat.agent_id}))
+        except Exception:
+            logger.exception("Failed to load chat context chat_uuid=%s", chat.id)
+            await channel.fail_async(
+                code="context_failed",
+                message="Failed to load chat context",
+                close_code=1011,
+            )
     chat_repository = chat_provider.get_chat_repository(user_uuid=user.uuid)
 
     mutex_acquired = False

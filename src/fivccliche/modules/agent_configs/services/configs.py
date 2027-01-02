@@ -4,9 +4,6 @@ import logging
 from pathlib import Path
 from typing import cast
 
-from fastapi import FastAPI
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from fivcglue import IComponentSite
 from fivcplayground.skills import SkillConfigRepository as UserSkillRepository
 
@@ -20,7 +17,6 @@ from fivcplayground.backends.chroma import (
     ChromaEmbeddingBackend,
 )
 
-from fivccliche.services.interfaces.modules import IModule, IModuleJob
 from fivccliche.services.interfaces.agent_configs import (
     UserEmbeddingRepository,
     UserEmbeddingBackend,
@@ -31,13 +27,12 @@ from fivccliche.services.interfaces.agent_configs import (
     UserAgentRepository,
     UserAgentBackend,
     IUserConfigProvider,
-    VoiceModelSettings,
 )
 
 from fivccliche.utils.deps import get_db_session_context_async
 
-from . import models, routers, utils
-from .filters import UserScopedEditableFilterSet, UserScopedReadableFilterSet
+from .. import models, utils
+from ..filters import UserScopedEditableFilterSet, UserScopedReadableFilterSet
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +277,8 @@ class UserToolRepositoryImpl(_UserScopedConfigRepository, UserToolRepository):
 
     async def update_tool_config_async(self, tool_config: ToolConfig, **kwargs) -> None:
         """Create or update a tool configuration."""
+        if not utils.is_tool_transport_allowed(tool_config.transport, self.user_uuid):
+            raise ValueError("stdio and function tools require a global config")
         await self._upsert_async(
             models.UserTool,
             utils.update_tool_config_async,
@@ -292,19 +289,26 @@ class UserToolRepositoryImpl(_UserScopedConfigRepository, UserToolRepository):
 
     async def get_tool_config_async(self, tool_id: str, **kwargs):
         """Retrieve a tool configuration by ID."""
-        return await self._get_schema_async(models.UserTool, tool_id, active_only=True)
+        config = await self._get_schema_async(models.UserTool, tool_id, active_only=True)
+        if config is None or not utils.is_tool_transport_allowed(
+            config.transport, config.user_uuid
+        ):
+            return None
+        return config
 
     async def list_tool_configs_async(self, **kwargs) -> list:
         """List all tool configurations in the repository."""
-        return cast(
-            list,
-            await self._list_schemas_async(
-                models.UserTool,
-                skip=kwargs.get("skip", 0),
-                limit=kwargs.get("limit", 1000),
-                active_only=True,
-            ),
+        configs = await self._list_schemas_async(
+            models.UserTool,
+            skip=kwargs.get("skip", 0),
+            limit=kwargs.get("limit", 1000),
+            active_only=True,
         )
+        return [
+            config
+            for config in configs
+            if utils.is_tool_transport_allowed(config.transport, config.user_uuid)
+        ]
 
     async def delete_tool_config_async(self, tool_id: str, **kwargs) -> None:
         """Delete a tool configuration."""
@@ -417,50 +421,6 @@ class UserConfigProviderImpl(IUserConfigProvider):
         logger.info("configs provider initialized")
         self.component_site = component_site
 
-    async def get_voice_settings_async(
-        self, session: AsyncSession, user_uuid: str, *, is_superuser: bool, asr_id: str, tts_id: str
-    ) -> tuple[VoiceModelSettings | None, VoiceModelSettings | None]:
-        asr = await utils.get_user_scoped_async(
-            session,
-            models.UserASR,
-            filters=UserScopedReadableFilterSet(
-                models.UserASR.user_uuid, user_uuid, is_superuser=is_superuser
-            ),
-            config_id=asr_id,
-        )
-        tts = await utils.get_user_scoped_async(
-            session,
-            models.UserTTS,
-            filters=UserScopedReadableFilterSet(
-                models.UserTTS.user_uuid, user_uuid, is_superuser=is_superuser
-            ),
-            config_id=tts_id,
-        )
-        return (
-            (
-                VoiceModelSettings(
-                    id=asr.id,
-                    model_type=asr.model_type,
-                    model=asr.model,
-                    base_url=asr.base_url,
-                    api_key=asr.api_key,
-                )
-                if asr
-                else None
-            ),
-            (
-                VoiceModelSettings(
-                    id=tts.id,
-                    model_type=tts.model_type,
-                    model=tts.model,
-                    base_url=tts.base_url,
-                    api_key=tts.api_key,
-                )
-                if tts
-                else None
-            ),
-        )
-
     def get_embedding_repository(
         self,
         user_uuid: str | None = None,
@@ -546,36 +506,3 @@ class UserConfigProviderImpl(IUserConfigProvider):
             UserAgentBackend,
             _LazyPlaygroundBackend("strands", "agents", "StrandsAgentBackend"),
         )
-
-
-class ModuleImpl(IModule):
-    """User module implementation."""
-
-    def __init__(self, _: IComponentSite, **kwargs):
-        logger.info("agent configs module initialized")
-
-    @property
-    def name(self):
-        return "agent_configs"
-
-    @property
-    def description(self):
-        return "Agent Configs management module."
-
-    def list_jobs(self) -> list[IModuleJob]:
-        return []
-
-    def get_job(self, job_name: str) -> IModuleJob | None:
-        return None
-
-    def mount(self, app: FastAPI, **kwargs) -> None:
-        logger.info("agent_configs module mounted")
-        app.include_router(routers.router_embeddings, **kwargs)
-        app.include_router(routers.router_models, **kwargs)
-        app.include_router(routers.router_igms, **kwargs)
-        app.include_router(routers.router_asrs, **kwargs)
-        app.include_router(routers.router_tts, **kwargs)
-        app.include_router(routers.router_agents, **kwargs)
-        app.include_router(routers.router_tools, **kwargs)
-        app.include_router(routers.router_skills, **kwargs)
-        app.include_router(routers.router_questions, **kwargs)

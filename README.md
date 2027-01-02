@@ -62,9 +62,13 @@ or delete.
   `enable_thinking`, `user_uuid`, `updated_at`, and `updated_user_uuid` fields.
   `enable_thinking = null` leaves provider behavior unchanged, `true` enables
   provider-supported thinking output, and `false` disables it.
-- `/configs/agents/` - agent configs that compose models, tools, and skills
-- `/configs/tools/` - tool configs, including MCP/function transports
+- `/configs/agents/` - agent configs that compose models, tools, skills, and contexts
+- `/configs/tools/` - tool configs, including MCP/function transports. Only superusers
+  can configure `stdio` and `function` transports
 - `/configs/skills/` - reusable skill configs and resources
+- `/configs/contexts/` - static text or importable functions that add values to the
+  runtime chat context for `${name}` placeholders in `system_prompt`. Agents reference
+  them through `context_ids`. Only superusers can configure functions
 - `/configs/questions/` - reusable user question configs with `id`, `question`, optional
   `answer`, `is_active`, `is_to_user`, `user_uuid`, `updated_at`, and `updated_user_uuid`
   fields. `is_to_user` defaults to `false` (the user asks the agent); `true` means the
@@ -91,6 +95,12 @@ Existing databases created before `chat_message.mutters` was added need:
 
 ```sql
 ALTER TABLE chat_message ADD COLUMN mutters JSON;
+```
+
+Existing databases created before `user_agent.context_ids` was added need:
+
+```sql
+ALTER TABLE user_agent ADD COLUMN context_ids JSON;
 ```
 
 ### CLI Options

@@ -24,6 +24,7 @@ from fivccliche.services.interfaces.agent_chats import (
     UserChatRepository,
 )
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
+from fivccliche.services.interfaces.agent_contexts import IUserContextProvider
 from fivccliche.services.interfaces.modules import IModule, IModuleJob
 from fivccliche.utils.deps import get_db_session_context_async
 
@@ -308,8 +309,10 @@ class UserChatRunImpl(IUserChatRun):
         user_uuid: str,
         agent_id: str = "default",
         context: dict | None = None,
+        context_provider: IUserContextProvider | None = None,
     ) -> None:
         self._config_provider = config_provider
+        self._context_provider = context_provider
         self._chat_provider = chat_provider
         self._chat_uuid = chat_uuid
         self._user_uuid = user_uuid
@@ -351,6 +354,16 @@ class UserChatRunImpl(IUserChatRun):
             self._dependencies = dependencies
         try:
             async with asyncio.timeout(timeout.total_seconds() if timeout else None):
+                if self._context_provider is not None:
+                    context_repository = self._context_provider.get_context_repository(
+                        user_uuid=self._user_uuid
+                    )
+                    for user_context in await context_repository.list_contexts_async(
+                        agent_id=self._agent_id
+                    ):
+                        context_copy.update(
+                            await user_context(**{**context_copy, "agent_id": self._agent_id})
+                        )
                 agent, agent_tools, agent_skills = await build_chat_collaborators(self)
                 tool_ids: list[str] = []
                 if tool_bridge is not None:
@@ -437,6 +450,7 @@ class UserChatRunProviderImpl(IUserChatRunProvider):
             user_uuid=user_uuid,
             agent_id=agent_id,
             context=context,
+            context_provider=query_component(self.component_site, IUserContextProvider),
         )
 
 

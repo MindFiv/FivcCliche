@@ -3,16 +3,13 @@ import json
 
 from fivcplayground.speeches import SpeechRecognizeOption
 
-from fivccliche.modules.agent_configs.filters import UserScopedReadableFilterSet
 from fivccliche.modules.agent_configs.images import stream_images_async
-from fivccliche.modules.agent_configs.models import UserASR
 from fivccliche.modules.agent_configs.schemas import (
     IGMGenerateReqSchema,
     IGMGenerateRespSchema,
     ImageReference,
 )
-from fivccliche.modules.agent_configs.utils import get_user_scoped_async
-from fivccliche.utils.deps import get_db_session_context_async, get_speech_provider_async
+from fivccliche.utils.deps import get_user_speech_provider_async
 
 
 class SpeechTranscribe:
@@ -29,7 +26,6 @@ class SpeechTranscribe:
     def __init__(self, **context):
         self.user_uuid = context.get("user_uuid")
         self.asr_id = str(context.get("asr_id") or "default")
-        self._is_superuser = bool(context.get("is_superuser"))
 
     async def __call__(
         self,
@@ -50,19 +46,7 @@ class SpeechTranscribe:
         except Exception as exc:
             raise ValueError("Invalid Base64 audio") from exc
 
-        async with get_db_session_context_async() as session:
-            asr = await get_user_scoped_async(
-                session,
-                UserASR,
-                filters=UserScopedReadableFilterSet(
-                    UserASR.user_uuid, self.user_uuid, is_superuser=self._is_superuser
-                ),
-                config_id=self.asr_id,
-            )
-        if asr is None:
-            raise ValueError("No speech provider specified")
-
-        speech_provider = await get_speech_provider_async(asr.model_type)
+        speech_provider = await get_user_speech_provider_async()
         if speech_provider is None:
             raise ValueError("No speech provider specified")
 
@@ -72,14 +56,17 @@ class SpeechTranscribe:
             context=context,
             format=audio_format,
         )
+        repository = speech_provider.get_asr_repository(user_uuid=self.user_uuid)
+        try:
+            recognizer = await repository.get_recognizer_async(self.asr_id, options)
+        except RuntimeError as exc:
+            raise ValueError("No speech provider specified") from exc
+        if recognizer is None:
+            raise ValueError("No speech provider specified")
+
         text = ""
         detected_language = language
-        async with await speech_provider.get_recognizer(
-            options,
-            api_key=asr.api_key,
-            model=asr.model,
-            base_url=asr.base_url,
-        ) as recognizer:
+        async with recognizer:
             async for event in recognizer.stream_async(audio):
                 if event.type == "final":
                     text = event.text

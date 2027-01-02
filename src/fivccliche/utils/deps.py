@@ -12,9 +12,10 @@ from sqlalchemy.ext.asyncio.session import AsyncSession
 from fivccliche.services.implements import service_site
 from fivccliche.services.interfaces.agent_chats import IUserChatProvider, IUserChatRunProvider
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
+from fivccliche.services.interfaces.agent_contexts import IUserContextProvider
 from fivccliche.services.interfaces.agent_images import IImageProvider
 from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
-from fivccliche.services.interfaces.agent_speeches import ISpeechProvider
+from fivccliche.services.interfaces.agent_speeches import ISpeechProvider, IUserSpeechProvider
 from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
 from fivccliche.services.interfaces.db import IDatabase
 from fivccliche.services.interfaces.storages import IStorageProvider
@@ -43,6 +44,14 @@ default_auth: LazyValue[IUserAuthenticator] = LazyValue(
 
 default_config_provider: LazyValue[IUserConfigProvider] = LazyValue(
     lambda: query_component(cast(IComponentSite, service_site), IUserConfigProvider)
+)
+
+default_context_provider: LazyValue[IUserContextProvider | None] = LazyValue(
+    lambda: query_component(cast(IComponentSite, service_site), IUserContextProvider)
+)
+
+default_user_speech_provider: LazyValue[IUserSpeechProvider | None] = LazyValue(
+    lambda: query_component(cast(IComponentSite, service_site), IUserSpeechProvider)
 )
 
 default_chat_provider: LazyValue[IUserChatProvider] = LazyValue(
@@ -267,6 +276,16 @@ async def get_config_async() -> configs.IConfig:
 async def get_config_provider_async() -> IUserConfigProvider:
     """Get the user config provider for dependency injection."""
     return cast(IUserConfigProvider, default_config_provider())
+
+
+async def get_context_provider_async() -> IUserContextProvider | None:
+    """Return the user context provider, or None if not registered."""
+    return cast("IUserContextProvider | None", default_context_provider())
+
+
+async def get_user_speech_provider_async() -> IUserSpeechProvider | None:
+    """Return the user speech provider, or None if not registered."""
+    return cast("IUserSpeechProvider | None", default_user_speech_provider())
 
 
 async def get_chat_provider_async() -> IUserChatProvider:

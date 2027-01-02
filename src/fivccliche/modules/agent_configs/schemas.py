@@ -6,6 +6,7 @@ __all__ = [
     "UserASRProbeRequest",
     "UserASRSchema",
     "UserAgentSchema",
+    "UserContextSchema",
     "UserEmbeddingCreateSchema",
     "UserEmbeddingSchema",
     "UserIGMCreateSchema",
@@ -210,6 +211,31 @@ class UserAgentSchema(AgentConfig):
     is_frozen: bool = Field(
         default=False, description="Whether the agent config is frozen (cannot be edited)"
     )
+    context_ids: list[str] | None = Field(
+        default=None, description="List of user context config IDs."
+    )
+    user_uuid: str | None = Field(default=None, description="User UUID (read-only)")
+    updated_at: datetime | None = Field(default=None, description="Last update time (read-only)")
+    updated_user_uuid: str | None = Field(
+        default=None, description="UUID of user who last updated (read-only)"
+    )
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class UserContextSchema(BaseModel):
+    """Schema for reading user context config data (response)."""
+
+    id: str = Field(..., max_length=ID_MAX_LENGTH, description="Context config ID")
+    uuid: str | None = Field(default=None, description="Context config UUID (globally unique)")
+    description: str | None = Field(
+        default=None, max_length=DESCRIPTION_MAX_LENGTH, description="Context description"
+    )
+    functions: list[str] | None = Field(
+        default=None, description="Import paths for context callables (global configs only)"
+    )
+    text: str | None = Field(default=None, description="Static context text")
+    is_active: bool = Field(default=True, description="Whether the context is active")
     user_uuid: str | None = Field(default=None, description="User UUID (read-only)")
     updated_at: datetime | None = Field(default=None, description="Last update time (read-only)")
     updated_user_uuid: str | None = Field(

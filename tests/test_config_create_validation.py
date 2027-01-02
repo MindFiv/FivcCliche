@@ -47,7 +47,7 @@ KEYED_CONFIGS = {
 ALL_CONFIGS = {
     **{url: {**body, "api_key": "sk-test"} for url, body in KEYED_CONFIGS.items()},
     "/configs/agents/": {"model_id": "default"},
-    "/configs/tools/": {"description": "Tool", "transport": "stdio", "command": "python"},
+    "/configs/tools/": {"description": "Tool", "transport": "streamable_http", "command": "python"},
     "/configs/skills/": {"description": "Skill", "instructions": "Do it."},
 }
 

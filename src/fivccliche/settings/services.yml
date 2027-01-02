@@ -28,6 +28,18 @@
 
   class: fivccliche.modules.agent_configs.UserConfigProviderImpl
 
+# context provider ------------------------------------
+- entries:
+    - interface: fivccliche.services.interfaces.agent_contexts.IUserContextProvider
+
+  class: fivccliche.modules.agent_configs.UserContextProviderImpl
+
+# user speech provider --------------------------------
+- entries:
+    - interface: fivccliche.services.interfaces.agent_speeches.IUserSpeechProvider
+
+  class: fivccliche.modules.agent_configs.UserSpeechProviderImpl
+
 # chat provider ---------------------------------------
 - entries:
     - interface: fivccliche.services.interfaces.agent_chats.IUserChatProvider

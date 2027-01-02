@@ -21,7 +21,7 @@ def _patch_query_providers(config_provider, chat_provider):
     with (
         patch(
             f"{_QUERY}.query_component",
-            side_effect=[config_provider, chat_provider],
+            side_effect=[config_provider, chat_provider, None],
         ),
     ):
         yield

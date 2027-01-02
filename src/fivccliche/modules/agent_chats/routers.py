@@ -66,16 +66,19 @@ class VoiceSetupError(Exception):
 
 
 async def _load_realtime_voice_setup(
-    session: AsyncSession,
     user: IUser,
     start_frame: dict[str, Any],
     *,
     agent_extra: dict[str, Any] | None = None,
 ) -> tuple[Any, Any]:
-    from fivcplayground.speeches import SpeechRecognizeOption, SpeechSynthesisOption
+    from fivcplayground.speeches import (
+        SpeechError,
+        SpeechRecognizeOption,
+        SpeechSynthesisOption,
+    )
 
     from fivccliche.utils.chats.speeches import INPUT_SAMPLE_RATE, OUTPUT_SAMPLE_RATE
-    from fivccliche.utils.deps import get_config_provider_async, get_speech_provider_async
+    from fivccliche.utils.deps import get_user_speech_provider_async
 
     extra = agent_extra or {}
     stt_id = start_frame.get("stt_id") or extra.get("stt_id") or "realtime"
@@ -87,67 +90,70 @@ async def _load_realtime_voice_setup(
             close_code=1003,
         )
 
-    config_provider = await get_config_provider_async()
-    asr, tts = await config_provider.get_voice_settings_async(
-        session, user.uuid, is_superuser=user.is_superuser, asr_id=stt_id, tts_id=tts_id
-    )
-    if asr is None:
-        raise VoiceSetupError(
-            code="asr_not_found",
-            message="ASR config not found",
-            close_code=4404,
-        )
-    if tts is None:
-        raise VoiceSetupError(
-            code="tts_not_found",
-            message="TTS config not found",
-            close_code=4404,
-        )
-    if asr.model_type != "dashscope_realtime":
-        raise VoiceSetupError(
-            code="invalid_asr",
-            message="ASR config must use dashscope_realtime",
-            close_code=1003,
-        )
-    if tts.model_type != "dashscope_realtime":
-        raise VoiceSetupError(
-            code="invalid_tts",
-            message="TTS config must use dashscope_realtime",
-            close_code=1003,
-        )
-
-    language = start_frame.get("language")
-    voice_name = start_frame.get("voice")
-    asr_provider = await get_speech_provider_async(asr.model_type)
-    tts_provider = await get_speech_provider_async(tts.model_type)
-    if asr_provider is None or tts_provider is None:
+    speech_provider = await get_user_speech_provider_async()
+    if speech_provider is None:
         raise VoiceSetupError(
             code="provider_unmounted",
             message="Speech provider is not mounted",
             close_code=1013,
         )
-    recognizer = await asr_provider.get_recognizer(
-        SpeechRecognizeOption(
-            language=language if isinstance(language, str) and language else None,
-            format="pcm",
-            sample_rate=INPUT_SAMPLE_RATE,
-        ),
-        api_key=asr.api_key,
-        model=asr.model,
-        base_url=asr.base_url,
-        id=asr.id,
-    )
-    synthesizer = await tts_provider.get_synthesizer(
-        SpeechSynthesisOption(
-            voice=voice_name if isinstance(voice_name, str) and voice_name else "",
-            format="pcm",
-            sample_rate=OUTPUT_SAMPLE_RATE,
-        ),
-        api_key=tts.api_key,
-        model=tts.model,
-        base_url=tts.base_url,
-        id=tts.id,
-    )
+    language = start_frame.get("language")
+    voice_name = start_frame.get("voice")
+    try:
+        try:
+            recognizer = await speech_provider.get_asr_repository(
+                user_uuid=user.uuid
+            ).get_recognizer_async(
+                stt_id,
+                SpeechRecognizeOption(
+                    language=language if isinstance(language, str) and language else None,
+                    format="pcm",
+                    sample_rate=INPUT_SAMPLE_RATE,
+                ),
+            )
+        except SpeechError as exc:
+            logger.warning("Invalid ASR config %s: %s", stt_id, exc)
+            raise VoiceSetupError(
+                code="invalid_asr",
+                message="ASR config is invalid",
+                close_code=1003,
+            ) from exc
+        if recognizer is None:
+            raise VoiceSetupError(
+                code="asr_not_found",
+                message="ASR config not found",
+                close_code=4404,
+            )
+        try:
+            synthesizer = await speech_provider.get_tts_repository(
+                user_uuid=user.uuid
+            ).get_synthesizer_async(
+                tts_id,
+                SpeechSynthesisOption(
+                    voice=voice_name if isinstance(voice_name, str) and voice_name else "",
+                    format="pcm",
+                    sample_rate=OUTPUT_SAMPLE_RATE,
+                ),
+            )
+        except SpeechError as exc:
+            logger.warning("Invalid TTS config %s: %s", tts_id, exc)
+            raise VoiceSetupError(
+                code="invalid_tts",
+                message="TTS config is invalid",
+                close_code=1003,
+            ) from exc
+        if synthesizer is None:
+            raise VoiceSetupError(
+                code="tts_not_found",
+                message="TTS config not found",
+                close_code=4404,
+            )
+    except RuntimeError as exc:
+        raise VoiceSetupError(
+            code="provider_unmounted",
+            message="Speech provider is not mounted",
+            close_code=1013,
+        ) from exc
     return recognizer, synthesizer
 
 
@@ -551,13 +557,11 @@ async def create_chat_voice_ws_async(
         tts = None
         if not (isinstance(e2e_id, str) and e2e_id):
             try:
-                async with deps.get_db_session_context_async() as session:
-                    stt, tts = await _load_realtime_voice_setup(
-                        session,
-                        user,
-                        start_frame,
-                        agent_extra=agent_extra,
-                    )
+                stt, tts = await _load_realtime_voice_setup(
+                    user,
+                    start_frame,
+                    agent_extra=agent_extra,
+                )
             except VoiceSetupError as exc:
                 await channel.fail_async(
                     code=exc.code,

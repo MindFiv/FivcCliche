@@ -37,6 +37,30 @@ Existing databases created before `chat_message.mutters` was added need:
 ALTER TABLE chat_message ADD COLUMN mutters JSON;
 ```
 
+Existing databases created before `user_agent.context_ids` was added need:
+
+```sql
+ALTER TABLE user_agent ADD COLUMN context_ids JSON;
+```
+
+`stdio` and `function` tools now run only as global configs. User-owned tools
+with those transports are ignored at runtime, so recreate any that are still
+needed as a superuser.
+
+Deployments that supply their own `SERVICE_YAML` need these entries. Without
+them, user contexts are skipped, cascade chat voice fails with
+`provider_unmounted`, and `SpeechTranscribe` raises `ValueError`:
+
+```yaml
+- entries:
+    - interface: fivccliche.services.interfaces.agent_contexts.IUserContextProvider
+  class: fivccliche.modules.agent_configs.UserContextProviderImpl
+
+- entries:
+    - interface: fivccliche.services.interfaces.agent_speeches.IUserSpeechProvider
+  class: fivccliche.modules.agent_configs.UserSpeechProviderImpl
+```
+
 ## Run the server
 
 ```bash

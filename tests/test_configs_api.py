@@ -1973,7 +1973,7 @@ class TestToolConfigAPI:
                 json={
                     "id": f"tool-index-{i}",
                     "description": f"Tool for indexing {i}",
-                    "transport": "stdio",
+                    "transport": "streamable_http",
                     "command": "python",
                 },
             )
@@ -2135,10 +2135,41 @@ class TestToolConfigAPI:
             "/configs/tools/",
             json={
                 "id": "test-tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         assert response.status_code == 401
+
+    @pytest.mark.parametrize("transport", ["stdio", "function"])
+    def test_local_tool_transports_require_superuser(
+        self, client: TestClient, auth_token: str, admin_token: str, transport: str
+    ):
+        from fivccliche.modules.agent_configs.models import UserTool
+
+        headers = {"Authorization": f"Bearer {auth_token}"}
+        admin = {"Authorization": f"Bearer {admin_token}"}
+        body = {"id": "local-tool", "description": "Local", "transport": transport}
+        assert client.post("/configs/tools/", headers=headers, json=body).status_code == 403
+        assert client.post("/configs/tools/", headers=admin, json=body).status_code == 201
+
+        created = client.post(
+            "/configs/tools/", headers=headers, json={**body, "transport": "sse"}
+        ).json()
+        url = f"/configs/tools/{created['uuid']}/"
+        response = client.patch(url, headers=headers, json={"transport": transport})
+        assert response.status_code == 403
+
+        async def seed_legacy():
+            row = await client.async_session.get(UserTool, created["uuid"])
+            row.transport = transport
+            await client.async_session.commit()
+
+        client.loop.run_until_complete(seed_legacy())
+        assert client.post(f"{url}probe/", headers=headers).status_code == 403
+        assert client.post(f"{url}probe/", headers=admin).status_code == 403
+        response = client.patch(url, headers=headers, json={"command": "other"})
+        assert response.status_code == 403
+        assert client.delete(url, headers=headers).status_code == 204
 
     def test_create_tool_config(self, client: TestClient, auth_token: str):
         """Test creating a tool config."""
@@ -2148,7 +2179,7 @@ class TestToolConfigAPI:
             json={
                 "id": "test-tool",
                 "description": "Test tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
                 "args": ["script.py"],
             },
@@ -2157,7 +2188,7 @@ class TestToolConfigAPI:
         data = response.json()
         assert data["id"] == "test-tool"
         assert data["description"] == "Test tool"
-        assert data["transport"] == "stdio"
+        assert data["transport"] == "streamable_http"
         assert data["command"] == "python"
         assert data["args"] == ["script.py"]
         assert data["is_active"] is True  # Default value should be True
@@ -2174,7 +2205,7 @@ class TestToolConfigAPI:
                 json={
                     "id": f"tool-{i}",
                     "description": f"Tool {i}",
-                    "transport": "stdio",
+                    "transport": "streamable_http",
                 },
             )
 
@@ -2197,7 +2228,7 @@ class TestToolConfigAPI:
                 json={
                     "id": f"tool-page-{i}",
                     "description": f"Tool page {i}",
-                    "transport": "stdio",
+                    "transport": "streamable_http",
                 },
             )
 
@@ -2249,7 +2280,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-update",
                 "description": "Tool update",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
             },
         )
@@ -2280,7 +2311,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-is-active",
                 "description": "Tool is active",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         config_uuid = create_response.json()["uuid"]
@@ -2293,7 +2324,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-is-active",
                 "description": "Tool is active",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "is_active": False,
             },
         )
@@ -2308,7 +2339,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-is-active",
                 "description": "Tool is active",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "is_active": True,
             },
         )
@@ -2324,7 +2355,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-delete",
                 "description": "Tool delete",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         config_uuid = create_response.json()["uuid"]
@@ -2378,14 +2409,14 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-repo-update",
                 "description": "Tool repo update",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
             },
         )
         assert response.status_code == 201
         data = response.json()
         assert data["id"] == "tool-repo-update"
-        assert data["transport"] == "stdio"
+        assert data["transport"] == "streamable_http"
         assert data["command"] == "python"
 
     def test_update_tool_config_via_repository_update_existing(
@@ -2399,7 +2430,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-repo-update-existing",
                 "description": "Initial description",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
             },
         )
@@ -2434,7 +2465,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-partial-update",
                 "description": "Initial description",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
                 "args": ["script.py"],
             },
@@ -2460,11 +2491,11 @@ class TestToolConfigAPI:
         assert data["command"] == "python"
         assert data["args"] == ["script.py"]
 
-    def test_create_tool_config_with_functions(self, client: TestClient, auth_token: str):
+    def test_create_tool_config_with_functions(self, client: TestClient, admin_token: str):
         """Test creating a tool config with functions field set."""
         create_response = client.post(
             "/configs/tools/",
-            headers={"Authorization": f"Bearer {auth_token}"},
+            headers={"Authorization": f"Bearer {admin_token}"},
             json={
                 "id": "tool-with-functions",
                 "description": "Builtin tool",
@@ -2485,7 +2516,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-update-functions",
                 "description": "Tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         assert create_response.status_code == 201
@@ -2511,7 +2542,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-clear-nullable-api",
                 "description": "Tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
                 "args": ["script.py"],
                 "env": {"DEBUG": "1"},
@@ -2539,11 +2570,11 @@ class TestToolConfigAPI:
         assert data["functions"] is None
         assert data["command"] == "python"
 
-    def test_create_tool_config_with_function_transport(self, client: TestClient, auth_token: str):
+    def test_create_tool_config_with_function_transport(self, client: TestClient, admin_token: str):
         """Test that transport='function' is accepted when creating a tool config."""
         create_response = client.post(
             "/configs/tools/",
-            headers={"Authorization": f"Bearer {auth_token}"},
+            headers={"Authorization": f"Bearer {admin_token}"},
             json={
                 "id": "tool-function-transport",
                 "description": "Function transport tool",
@@ -2561,7 +2592,7 @@ class TestToolConfigAPI:
             json={
                 "id": "tool-no-functions",
                 "description": "Tool without functions",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         assert create_response.status_code == 201
@@ -3411,7 +3442,7 @@ CONFIG_OWNERSHIP_CASES = [
         "/configs/tools/",
         {
             "id": "owned-config",
-            "transport": "stdio",
+            "transport": "streamable_http",
             "description": "Test tool",
             "command": "python",
         },
@@ -3987,7 +4018,7 @@ class TestConfigsBackwardCompatibilityTool:
             json={
                 "id": "tool-bc-1",
                 "description": "Test tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
                 "args": ["script.py"],
                 "env": {"VAR": "value"},
@@ -4023,7 +4054,7 @@ class TestConfigsBackwardCompatibilityTool:
             json={
                 "id": "tool-bc-2",
                 "description": "Test tool with JSON fields",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "bash",
                 "args": args,
                 "env": env,
@@ -4048,7 +4079,7 @@ class TestConfigsBackwardCompatibilityTool:
             json={
                 "id": "tool-bc-3",
                 "description": "Minimal tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         assert create_response.status_code == 201
@@ -4070,7 +4101,7 @@ class TestConfigsBackwardCompatibilityTool:
             json={
                 "id": "tool-bc-fn-null",
                 "description": "Minimal tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
             },
         )
         assert create_response.status_code == 201
@@ -4237,7 +4268,7 @@ class TestConfigsRegressionIntegrationEnd2End:
             json={
                 "id": "tool-e2e-1",
                 "description": "Test tool",
-                "transport": "stdio",
+                "transport": "streamable_http",
                 "command": "python",
                 "is_active": True,
             },
