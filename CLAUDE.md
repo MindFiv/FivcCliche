@@ -4,6 +4,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Layering, ownership, and HTTP CRUD: [docs/architecture.md](docs/architecture.md). Scheduled jobs: [docs/scheduler.md](docs/scheduler.md). Memories: [docs/agent-memories.md](docs/agent-memories.md). Speech / ASR / TTS: [docs/agent_speeches.md](docs/agent_speeches.md). Storage: [docs/storages.md](docs/storages.md). Agent rules that override this file: [AGENTS.md](AGENTS.md). Getting started: [docs/getting-started.md](docs/getting-started.md).
 
+**`services.interfaces` is a user-owned contract.** Before adding, editing, or deleting any file or symbol under `src/fivccliche/services/interfaces/`, stop and tell the user. Name the file, the added or changed types/methods, and why the contract needs to change. Wait for an explicit yes. A spec, plan, or earlier feature discussion is not that approval. Service interfaces identify the caller by `user_uuid` only. Do not add role or permission parameters such as `is_superuser` to interface methods, and do not pass them through `**kwargs`. Which objects a user may access is decided inside the implementation. `auth.py` is the only place that describes a user's role. Design rules for new interfaces: [Service interface design](docs/architecture.md#service-interface-design).
+
 ## Project Overview
 
 FivcCliche is a multi-user FastAPI backend framework for AI agents. It uses SQLModel (SQLAlchemy + Pydantic) for async database operations, `fivcglue` for dependency injection/component composition, and `fivcplayground` for AI agent capabilities. Python ≥3.11 required.
@@ -50,32 +52,33 @@ Key interfaces (in `src/fivccliche/services/interfaces/`):
 - `IDatabase` → `DatabaseImpl` — async engine/session management
 - `IUserAuthenticator` → `UserAuthenticatorImpl` — JWT auth, password hashing (Argon2)
 - `IUserConfigProvider` → `UserConfigProviderImpl` — LLM/embedding/tool/agent config repos
+- `IUserContextProvider` → `UserContextProviderImpl` — `get_context_repository(user_uuid)` yields `IUserContextRepository`; `list_contexts_async(agent_id=...)` returns the agent's `IUserContext` objects, and `await user_context(**context)` returns the keys to merge into the chat context.
 - `IUserChatProvider` → `UserChatProviderImpl` — conversation repos and chat context
-- `IChatContextEnricher` → optional product enricher for per-turn chat context; unregistered by default
+- `IUserSpeechProvider` → `UserSpeechProviderImpl` — `get_asr_repository(user_uuid)` / `get_tts_repository(user_uuid)` yield `IUserASRRepository` / `IUserTTSRepository`, which return recognizers and synthesizers without exposing credentials.
 - `IUserMemoryProvider` → optional `UserMemoryProviderImpl` (Hindsight; requires separate `hindsight-client`)
-- `ISpeechProvider` → named DashScope providers `dashscope` (native HTTP) and `dashscope_realtime` (DashScope SDK streaming ASR/TTS). `get_speech_provider_async(name=...)` returns `fivcplayground.speeches.SpeechRecognizer` / `SpeechSynthesizer`. Chat voice is a Protobuf WebSocket (`WEBSOCKET /api/chats/{chat_uuid}/voice/`) via Pipecat `FastAPIWebsocketTransport`. Chat `AgentConfig.extra.e2e_id` selects an end-to-end `ModelConfig` id used with the chat agent (`stt=tts=vad=None`); otherwise cascade uses `extra.stt_id` / `extra.tts_id` (overridable by the WS `start` frame) plus Silero VAD. Text SSE stays on Strands. Cascade audio uses `UserASR.model_type` as `name`; TTS probes use `UserTTS.model_type`. A Pipecat OpenAI model with `base_url` defaults `supports_developer_role` to false; `ModelConfig.extra["supports_developer_role"]` turns it on.
+- `ISpeechProvider` → named DashScope providers `dashscope` (native HTTP) and `dashscope_realtime` (DashScope SDK streaming ASR/TTS). `get_speech_provider_async(name=...)` returns a vendor adapter that creates `fivcplayground.speeches.SpeechRecognizer` / `SpeechSynthesizer` from caller-supplied credentials. Chat voice and `SpeechTranscribe` go through `IUserSpeechProvider`. Chat voice is a Protobuf WebSocket (`WEBSOCKET /api/chats/{chat_uuid}/voice/`) via Pipecat `FastAPIWebsocketTransport`. Chat `AgentConfig.extra.e2e_id` selects an end-to-end `ModelConfig` id used with the chat agent (`stt=tts=vad=None`); otherwise cascade uses `extra.stt_id` / `extra.tts_id` (overridable by the WS `start` frame) plus Silero VAD. Text SSE stays on Strands. `UserASR.model_type` / `UserTTS.model_type` select the adapter `name`. A Pipecat OpenAI model with `base_url` defaults `supports_developer_role` to false; `ModelConfig.extra["supports_developer_role"]` turns it on.
 - `IStorageProvider` → `S3StorageProvider` (default; swap to `OssStorageProvider` in `services.yml`) — `get_storage(name=None, key_prefix=…)` yields `IStorage` (upload/download/peek/delete); optional `StorageFolder` binds bucket+prefix; cleanup is scheduled by the `storages` module.
 - `IModule` / `IModuleSite` → module registration and FastAPI app mounting
 
 ### Module Pattern
 
 Each module in `src/fivccliche/modules/` uses this layout:
-- `models.py` — SQLModel tables (UUID primary keys)
+- `models.py` — SQLModel tables (UUID primary keys, required for any externally referenced object)
 - `schemas.py` — Pydantic request/response bodies only
 - `filters.py` — optional; HTTP list FilterSet (or extra Query params), only when list has extra filters
 - `utils.py` — optional; SQL shared by routers and services/jobs/CLI (stages writes; callers commit)
 - `routers.py` — FastAPI handlers (HTTP-only SQL is written here)
-- `services.py` — `ModuleImpl` (registers routers) plus provider/authenticator implementations; not a `UserService` business layer
+- `services.py` — `ModuleImpl` (registers routers) plus provider/authenticator implementations; not a `UserService` business layer. May be a `services/` package with one file per provider (see `agent_configs/services/`)
 
 Modules: `users`, `agent_configs`, `agent_chats`, `agent_memories`, `storages`. All mounted under `/api`.
 
-HTTP CRUD is hand-written FastAPI handlers in each module's `routers.py`. Shared helpers: [`src/fivccliche/utils/filters.py`](src/fivccliche/utils/filters.py) (`FilterSet` / `FilterField` base; not module filter fields; not a route Depends), [`src/fivccliche/utils/deps.py`](src/fivccliche/utils/deps.py).
+HTTP CRUD is hand-written FastAPI handlers in each module's `routers.py`. Design resource-oriented routes and use `self` for the current user's resource ([rules](docs/architecture.md#http-resources-and-tables)). Shared helpers: [`src/fivccliche/utils/filters.py`](src/fivccliche/utils/filters.py) (`FilterSet` / `FilterField` base; not module filter fields; not a route Depends), [`src/fivccliche/utils/deps.py`](src/fivccliche/utils/deps.py).
 
 ### Ownership
 
 For regular users, list/get returns the caller's rows plus globals (`user_uuid is None`). Lists always use Readable with `is_superuser=False`; superusers may use Readable with `is_superuser=True` only to retrieve one known instance for debugging. Create: superuser gets `user_uuid=None`, everyone else their own uuid. Update/delete look up via `FilterEditableField` (superuser may change globals; missing/uneditable rows are 404). Details: [docs/architecture.md](docs/architecture.md).
 
-HTTP list/get returns inactive tools/skills. Playground repositories filter `is_active` themselves so agents never pick up disabled configs.
+HTTP list/get returns inactive tools/skills/contexts. Playground and context repositories filter `is_active` themselves so agents never pick up disabled configs.
 
 ### Scheduled Tasks
 

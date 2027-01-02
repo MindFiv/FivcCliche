@@ -2,6 +2,8 @@
 
 Module layering, user-or-global ownership, and HTTP CRUD for user-scoped configs. Agent rules that override this file: [AGENTS.md](../AGENTS.md). Map and commands: [CLAUDE.md](../CLAUDE.md).
 
+**`services.interfaces` changes need explicit user approval.** Adding, editing, or deleting any file or symbol under `src/fivccliche/services/interfaces/` requires telling the user first: which file, which types or methods, and why. Wait for an explicit yes before changing the contract. Service interfaces identify the caller by `user_uuid` only. Do not add role or permission parameters such as `is_superuser` to interface methods, and do not pass them through `**kwargs`. Which objects a user may access is decided inside the implementation. `auth.py` is the only place that describes a user's role. See [Service interface design](#service-interface-design).
+
 ## Module layering
 
 Each module under `src/fivccliche/modules/` owns its files. Shared HTTP helpers live in `src/fivccliche/utils/` (deps, FilterSet). Per-module shared SQL lives in that module's `utils.py`.
@@ -13,11 +15,19 @@ Each module under `src/fivccliche/modules/` owns its files. Shared HTTP helpers 
 | `filters.py` | Optional. HTTP list FilterSet (or extra Query params), only when list has extra filters |
 | `utils.py` | Optional. SQL used by routers and services/jobs/CLI |
 | `routers.py` | FastAPI handlers; HTTP-only SQL is written here |
-| `services.py` | `ModuleImpl` (registers routers) plus provider/authenticator implementations |
+| `services.py` | `ModuleImpl` (registers routers) plus provider/authenticator implementations. Every implementation of a `services.interfaces` contract belongs here. When a module has several providers, expand it into a `services/` package: one file per provider, mirroring the interface files, with `ModuleImpl` and exports in `__init__.py` (see `agent_configs/services/`) |
 
 Do not import SQL from `routers.py` (services would cycle). `utils.py` does not import routers.
 
 Modules: `users`, `agent_configs`, `agent_chats`, `agent_memories`, `storages`. All mounted under `/api`. All HTTP routes are hand-written FastAPI handlers.
+
+### HTTP resources and tables
+
+- Design around resources. Express operations with standard methods on a collection or item, for example creating a job sub-resource for asynchronous work or patching a field to change state. Existing action routes such as `probe` and `index` stay as they are.
+- Add a route only when the server has something to do or record.
+- Use `self` for the authenticated user's own resource, as in `/users/self/`. Do not use `me`.
+- Tables for objects that outside callers look up or reference by id use a `uuid` primary key. Config `id` is an additional scoped name.
+- A new kind of config that agents reference follows tools and skills: its own `user_*` table, `/configs/<plural>/` CRUD with the same ownership rules, and an `*_ids` list on `UserAgent`. PATCH ignores `id`.
 
 `storages` owns the `StorageFile` metadata table and `/files` routes. Uploads
 use client-direct presigned OSS PUT URLs, completion verifies OSS HEAD metadata,
@@ -26,7 +36,7 @@ and rows follow the same user-or-global ownership as configs (`user_uuid` may be
 `storages-cleanup` reclaims expired `PENDING` uploads and retries `DELETING`
 rows.
 
-`agent_configs` owns embeddings, models, asrs, tts, agents, tools, skills, and questions. Extra config routes:
+`agent_configs` owns embeddings, models, asrs, tts, agents, tools, skills, contexts, and questions. Extra config routes:
 
 - `POST /configs/tools/index/` — index tools for the authenticated user
 - `POST /configs/tools/{config_uuid}/probe/` — probe a tool config
@@ -36,13 +46,17 @@ rows.
 
 Frozen agents: `_reject_frozen_agent_update` / `_reject_frozen_agent_delete` in [`agent_configs/routers.py`](../src/fivccliche/modules/agent_configs/routers.py), called from the agent PATCH and DELETE handlers. A frozen agent cannot be deleted. Updates may only set `is_frozen`; any other field in the PATCH body is 403.
 
-Agent create/update also validates `system_prompt` placeholders. `${name}` / `$name` must be a builtin context key (`user_uuid`, `chat_uuid`, `timezone`, `time`) or declared in `extra.context_defaults`. `context_defaults` keys are lowercase ASCII identifiers and values must be strings. Failures return 422. Existing extra keys such as `stt_id` / `tts_id` / `e2e_id` are unchanged.
+`stdio` and `function` tools run code on the server, so only global rows created by superusers may use them. User-owned tools are limited to `sse` and `streamable_http`. Create, PATCH, and probe return 403 otherwise. The tool repository rejects such writes and hides existing user-owned rows of those types, which their owners can still delete.
 
-HTTP list/get returns every matching row, including inactive tools/skills. Playground repositories filter `is_active` themselves so agents never pick up disabled configs. Question configs have no playground repository. Question list accepts `is_active` and `is_to_user` query parameters. All user-scoped config list endpoints (and storage file list) accept optional `is_global` (`true` → `user_uuid IS NULL`, `false` → not null).
+UserContext create/update requires exactly one of a non-empty `functions` list or `text`. A text row's `id` must match `^[_a-z][_a-z0-9]*$`. `user_uuid` and `chat_uuid` are reserved and cannot be text ids. Failures return 422. Only global rows created by superusers may set `functions`; other callers get 403. PATCH validates the merged result. See [Runtime chat context](#runtime-chat-context).
+
+HTTP list/get returns every matching row, including inactive tools/skills/contexts. Playground and context repositories filter `is_active` themselves so agents never pick up disabled configs. Question configs have no playground repository. Question list accepts `is_active` and `is_to_user` query parameters. All user-scoped config list endpoints (and storage file list) accept optional `is_global` (`true` → `user_uuid IS NULL`, `false` → not null).
 
 Playground repository methods (fivcplayground ≥0.1.50) accept trailing implement-specific `**kwargs`. Implementations consume only parameters they document and silently ignore the rest. This repository documents:
 
 - Config `list_*_async`: `skip` / `limit`
+- `IUserContextRepository.list_contexts_async`: `skip` (default 0) / `limit` (default 100), ignored when `agent_id` is given
+- `list_recognizers_async` / `list_synthesizers_async`: `skip` (default 0) / `limit` (default 100)
 - [`UserChatRepositoryImpl.list_agent_runs_async`](../src/fivccliche/modules/agent_chats/services.py): `skip` (default 0), `limit` (default 30), `latest` (default `True` so Strands/Pipecat get the newest window when they omit kwargs)
 
 HTTP `GET .../messages/` still uses [`list_chat_messages_async`](../src/fivccliche/modules/agent_chats/utils.py) with default `latest=False` (oldest-first paging) and does not inherit the repository default.
@@ -59,9 +73,22 @@ Module `utils.py` stages writes (`session.add` / field assignment) and does not 
 
 ### Dependencies between business modules
 
-A module under `src/fivccliche/modules/` must not import a sibling module, including its ORM models, schemas, routers, or utilities (even for type checking). For a capability owned by another module, define a module-independent contract and its input/output types in `fivccliche.services.interfaces`, register the implementation with the service registry, and consume the contract instead of importing the implementation. Keep persistence and authorization decisions in the owning module. Put genuinely shared, module-independent helpers in `fivccliche.utils`; do not move business orchestration there to hide a cross-module dependency.
+A module under `src/fivccliche/modules/` must not import a sibling module, including its ORM models, schemas, routers, or utilities (even for type checking). For a capability owned by another module, define a module-independent contract and its input/output types in `fivccliche.services.interfaces`, register the implementation with the service registry, and consume the contract instead of importing the implementation. Adding or changing those interface files or symbols still requires explicit user approval, as stated at the top of this file. Keep persistence and authorization decisions in the owning module. Put genuinely shared, module-independent helpers in `fivccliche.utils`; do not move business orchestration there to hide a cross-module dependency.
 
 The IGM workflow resolves the `file` component with `deps.get_storage_provider_async("file")`. It implements `IStorageProvider` in `modules/storages/services.py` and delegates object access to the default provider. Each successful direct upload is verified and committed as one `READY` file. A later failure does not roll back earlier files; the probe reports an error instead of returning a partial result. The workflow never imports the storage ORM.
+
+`agent_configs` also implements [`IUserContextProvider`](../src/fivccliche/services/interfaces/agent_contexts.py) in `services/contexts.py` and [`IUserSpeechProvider`](../src/fivccliche/services/interfaces/agent_speeches.py) in `services/speeches.py`. Their repositories return runtime objects, so stored fields such as `functions`, `context_ids`, `model_type`, and `api_key` stay in that module. Both expose the caller's own and global rows for every user, including superusers. See [Context and speech interfaces](superpowers/specs/2027-01-02-context-speech-interfaces-design.md).
+
+### Service interface design
+
+- **Agree first.** Propose complete signatures and get approval before writing code against them. Keep interfaces outside the change untouched.
+- **One capability, one provider.** Put a new capability in its own `services/interfaces/agent_*.py` file, or in the file that already covers that domain, with a standalone `IUser*Provider` registered in `services.yml`. `IUserConfigProvider` only hands out playground repositories and backends. Whether an optional capability exists is decided by registration, and its `utils/deps.py` getter returns `None` when it is absent.
+- **Provider → repository → object.** `get_*_repository(user_uuid=None, **kwargs)` binds the user. Repositories expose `get_*_async` (returns `None` when unavailable) and plural `list_*_async`, with trailing `**kwargs`. Each kind of object gets its own repository, such as `IUserASRRepository` and `IUserTTSRepository`.
+- **Return behavior.** Repositories return objects the caller can use directly. Stored fields, credentials, and DB sessions stay in the implementation, so do not add `*Settings` DTOs. Resolve references such as `context_ids` inside the repository. When a runtime type already exists, as `SpeechRecognizer` does, return it without another wrapper interface.
+- **Hide implementation choices.** Do not add parameters or flags for decisions the implementation can make from stored config. For example, `model_type` alone decides whether speech is realtime, and callers do not inspect it.
+- **Keep layers distinct.** A named vendor adapter such as `ISpeechProvider` takes credentials and knows nothing about users. User-facing providers sit above it. New runtime callers use the user-facing provider; probe routes inside `agent_configs` may call the adapter.
+- **Naming.** Name methods after the returned object and reuse existing terms (`get_recognizer_async` beside `get_recognizer`). Implementations are named `*Impl` and exported from the module's `__init__.py`.
+- **Downstream.** Document every new registration in [getting-started.md](getting-started.md), because deployments may supply their own `SERVICE_YAML`. Keep `ModuleImpl` importable from `<module>.services`.
 
 ### Shared utility dependency direction
 
@@ -98,21 +125,35 @@ Question list uses [`QuestionFilterSet`](../src/fivccliche/modules/agent_configs
 - `?description_contains=` case-insensitive literal substring match on `UserChat.description`; LIKE wildcards are escaped, empty values do not filter, and `NULL` descriptions do not match
 - `?created_at_from=` / `?created_at_to=` inclusive bounds (`>=` / `<=`) on `UserChat.created_at` (response field remains `started_at`)
 - `?updated_at_from=` / `?updated_at_to=` inclusive bounds (`>=` / `<=`) on `UserChat.updated_at`
-- `?context.<key>=<value>` exact match on a top-level JSON key of `context` (one level only). `UserChat.context` stays a persisted dict. WebSocket voice STT/TTS defaults come from the chat agent's `AgentConfig.extra` (`stt_id` / `tts_id`), not from `context`. `UserChatProviderImpl.get_chat_context` returns a copy of that JSON plus `user_uuid`, merged `**kwargs` (for example `chat_uuid`), default `timezone` (`Asia/Shanghai`), and a lazy `time` whose `__str__` computes a timezone-aware ISO string and is not persisted. `create_chat_run` binds the chat context. When a text or voice run executes, FivcCliche assembles the runtime context in this order: base `get_chat_context`; optional `IChatContextEnricher.enrich_async` string values; persisted `chat.context` keys that the enricher did not supply; then `AgentConfig.extra.context_defaults` for keys still missing. The assembled dict is passed to the agent and is not written back to `UserChat.context`. If a `system_prompt` placeholder is still missing, the run fails. No enricher is registered by default.
+- `?context.<key>=<value>` exact match on a top-level JSON key of `context` (one level only). `UserChat.context` stays a persisted dict. WebSocket voice STT/TTS defaults come from the chat agent's `AgentConfig.extra` (`stt_id` / `tts_id`), not from `context`. `UserChatProviderImpl.get_chat_context` returns a copy of that JSON plus `user_uuid`, merged `**kwargs` (for example `chat_uuid`), default `timezone` (`Asia/Shanghai`), and a lazy `time` whose `__str__` computes a timezone-aware ISO string and is not persisted. `create_chat_run` binds the chat context. Runs then merge user contexts, described in [Runtime chat context](#runtime-chat-context).
 - Playground `AgentRunSession.context` maps to this persisted value. A repository-created session defaults to an empty JSON object; HTTP-created chats may omit context and remain null, while repository updates use the session context.
 - Repeated paths use the last value
 - Nested keys such as `context.profile.uuid` return 422; bare `context=` is invalid if passed into `parse`
 - Question list: `?is_active=` exact match when provided
 - Pagination `skip` / `limit` stay on the handler, not on the FilterSet
 - Field classes implement `filter(statement)` and optionally override `parse(value)` to store query-bound state; `FilterSet.filter` always calls every field, and each field decides whether to add a WHERE or return the statement unchanged
-- `FilterReadableField` / `FilterEditableField` take `user_uuid` and `is_superuser`: Readable is owned-or-global for regular users; when enabled, superuser Readable is unrestricted. List/count callers must pass `is_superuser=False`; only single-instance retrieval/debug paths may pass `user.is_superuser`. Editable is owned-only for regular users and owned-or-global for superusers. GET/LIST use Readable; PATCH/DELETE (and chat message create) look up via Editable and return 404 when the row is not editable.
+- `FilterReadableField` / `FilterEditableField` take `user_uuid` and `is_superuser`: Readable is owned-or-global for regular users; when enabled, superuser Readable is unrestricted. List/count callers must pass `is_superuser=False`; only single-instance retrieval/debug paths may pass `user.is_superuser`. Runtime repositories always pass `is_superuser=False`, and tools never read a role from chat context, which clients can set. Editable is owned-only for regular users and owned-or-global for superusers. GET/LIST use Readable; PATCH/DELETE (and chat message create) look up via Editable and return 404 when the row is not editable.
+
+### Runtime chat context
+
+Text SSE, text WebSocket, and voice build the same per-run context. Playground expands `${name}` in `system_prompt` from it.
+
+1. Start from `get_chat_context`.
+2. Ask `IUserContextProvider`'s repository for `list_contexts_async(agent_id=...)`, which follows `UserAgent.context_ids` in order and keeps duplicates. `None` and `[]` load nothing. Without a registered provider this step is skipped.
+3. Merge `await user_context(**context)` for each result. Later keys overwrite earlier ones, including keys from the persisted `chat.context`. Callables also receive `agent_id`.
+
+A `UserContext` row is either static `text`, keyed by the row `id`, or a `functions` list of dotted import paths. Each path is a class with `__init__(**context)` and async `__call__()`, or an async function `(**context)`. Callables return `dict[str, str]`.
+
+Tools trust `user_uuid` and `chat_uuid` from this dict, so no context may set them. `functions` import and run server code, so only global rows may use them. Both rules are enforced again at runtime.
+
+Missing, inactive, or unimportable contexts, callable errors, and non-string results fail the run. Text runs assemble inside the run timeout, so a failure releases the mutex. Voice reports `context_failed` (1011). The assembled dict is not written back to `UserChat.context`.
 
 ### POST `/{chat_uuid}/messages/`
 
 The handler looks up the chat via Editable (404 if missing), acquires mutex `chats:message:{uuid}` (409 if already held), then starts the agent **before** returning SSE:
 
 1. `create_chat_run(..., context=chat.context)` binds the persisted chat context.
-2. `ChatRunParser(..., output_type="sse").parse_async(UserChatRunImpl.stream_async(...))` returns the `(AgentRunEvent, AgentRun)` stream already framed as SSE. `start` / `tool` / `finish` payloads include `query`, `reply`, `tool_calls`, and `mutters`. The chat run resolves `get_chat_context`, creates the agent plus tool/skill retrievers, and passes empty explicit IDs so the agent merges IDs configured on the agent. Mutex is released in the run `finally`.
+2. `ChatRunParser(..., output_type="sse").parse_async(UserChatRunImpl.stream_async(...))` returns the `(AgentRunEvent, AgentRun)` stream already framed as SSE. `start` / `tool` / `finish` payloads include `query`, `reply`, `tool_calls`, and `mutters`. The chat run resolves `get_chat_context`, merges user contexts, creates the agent plus tool/skill retrievers, and passes empty explicit IDs so the agent merges IDs configured on the agent. Mutex is released in the run `finally`.
 3. `StreamingResponse` consumes that stream directly; no background queue or gather task holds the run after response completion.
 4. `BackgroundTasks` runs `ChatDescribeJob` when the chat still has an empty description and the query is not a slash command.
 
@@ -136,7 +177,7 @@ Full-duplex voice sessions run on **Pipecat** (`fivcplayground.backends.pipecat`
 Protocol:
 
 1. [`ChatChannel`](../src/fivccliche/utils/chats/channels.py) accepts the socket and requires a first-frame JWT `auth`, then a JSON `start` (`stt_id` / `tts_id` / `language` / `voice`).
-2. The handler loads the chat and the chat agent's `AgentConfig.extra`. If `extra.e2e_id` is a non-empty string and that **ModelConfig** exists, the session runs **end-to-end** with `chat.agent_id`'s AgentConfig plus that model, and ignores `stt_id` / `tts_id` (no local STT/TTS/VAD). If `e2e_id` is set but the model is missing → `4404`. If `e2e_id` is unset, cascade uses `chat.agent_id` and resolves `stt_id` / `tts_id` as **`start` → chat `AgentConfig.extra` → `"realtime"`**, loading `dashscope_realtime` UserASR/UserTTS. Failures use `channel.fail_async`: missing chat/agent/config `4404`, bad params / non-realtime `model_type` `1003`, missing provider `1013`.
+2. The handler loads the chat and the chat agent's `AgentConfig.extra`. If `extra.e2e_id` is a non-empty string and that **ModelConfig** exists, the session runs **end-to-end** with `chat.agent_id`'s AgentConfig plus that model, and ignores `stt_id` / `tts_id` (no local STT/TTS/VAD). If `e2e_id` is set but the model is missing → `4404`. If `e2e_id` is unset, cascade uses `chat.agent_id` and resolves `stt_id` / `tts_id` as **`start` → chat `AgentConfig.extra` → `"realtime"`**, loading a recognizer and synthesizer through `IUserSpeechProvider` for any `model_type`. Failures use `channel.fail_async`: missing chat/agent/config `4404`, bad params / config that fails to build `1003`, missing provider `1013`.
 3. The session sends a JSON `ready` (`stt_id`, `tts_id`, `input` / `output` format and sample rate). Cascade defaults to PCM 16 kHz in / 24 kHz out; e2e may use the e2e model's `extra.input_sample_rate` / `output_sample_rate` (same defaults when omitted). Channel enters `PREPARED`, acquires `chats:message:{uuid}` (same mutex as SSE; busy closes `1008`), and hands the WebSocket to `FastAPIWebsocketTransport` with `ProtobufFrameSerializer`.
 4. Media after `ready` is **Protobuf** (Pipecat frames). Clients must not send JSON control frames for audio turn-taking.
 5. Cascade: `agent.run_async(..., stt=recognizer, tts=synthesizer, vad=SileroVADAnalyzer(...), ...)`. E2e: `stt=tts=vad=None` so playground uses the end-to-end realtime model (for example `provider: qwen_realtime`). `ChatChannel.begin_streaming()` marks `STREAMING`; Pipecat exclusively owns the socket after `ready`.

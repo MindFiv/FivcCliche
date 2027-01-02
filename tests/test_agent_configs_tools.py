@@ -21,7 +21,7 @@ def _mock_asr(
     api_key: str = "sk-x",
     base_url: str | None = None,
 ):
-    asr = MagicMock()
+    asr = MagicMock(id="voice")
     asr.model_type = model_type
     asr.model = model
     asr.api_key = api_key
@@ -46,11 +46,11 @@ class TestSpeechTranscribe:
         tool = SpeechTranscribe(user_uuid=USER_UUID)
         with (
             patch(
-                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.services.speeches.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.services.speeches.utils.get_user_scoped_async",
                 new=AsyncMock(return_value=None),
             ) as get_asr,
         ):
@@ -59,19 +59,46 @@ class TestSpeechTranscribe:
         assert get_asr.await_args.kwargs["config_id"] == "default"
 
     @pytest.mark.asyncio
+    async def test_ignores_is_superuser_from_context(self):
+        tool = SpeechTranscribe(user_uuid=USER_UUID, is_superuser=True)
+        with (
+            patch(
+                "fivccliche.modules.agent_configs.services.speeches.get_db_session_context_async",
+                _fake_session,
+            ),
+            patch(
+                "fivccliche.modules.agent_configs.services.speeches.utils.get_user_scoped_async",
+                new=AsyncMock(return_value=None),
+            ) as get_asr,
+        ):
+            with pytest.raises(ValueError, match="No speech provider specified"):
+                await tool(data_b64=AUDIO_B64)
+        assert get_asr.await_args.kwargs["filters"].fields[0].is_superuser is False
+
+    @pytest.mark.asyncio
+    async def test_raises_when_user_speech_provider_missing(self):
+        tool = SpeechTranscribe(user_uuid=USER_UUID)
+        with patch(
+            "fivccliche.modules.agent_configs.tools.get_user_speech_provider_async",
+            new=AsyncMock(return_value=None),
+        ):
+            with pytest.raises(ValueError, match="No speech provider specified"):
+                await tool(data_b64=AUDIO_B64)
+
+    @pytest.mark.asyncio
     async def test_raises_when_provider_missing(self):
         tool = SpeechTranscribe(user_uuid=USER_UUID)
         with (
             patch(
-                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.services.speeches.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.services.speeches.utils.get_user_scoped_async",
                 new=AsyncMock(return_value=_mock_asr()),
             ),
             patch(
-                "fivccliche.modules.agent_configs.tools.get_speech_provider_async",
+                "fivccliche.modules.agent_configs.services.speeches.get_speech_provider_async",
                 new=AsyncMock(return_value=None),
             ),
         ):
@@ -103,15 +130,15 @@ class TestSpeechTranscribe:
         tool = SpeechTranscribe(user_uuid=USER_UUID, asr_id="voice")
         with (
             patch(
-                "fivccliche.modules.agent_configs.tools.get_db_session_context_async",
+                "fivccliche.modules.agent_configs.services.speeches.get_db_session_context_async",
                 _fake_session,
             ),
             patch(
-                "fivccliche.modules.agent_configs.tools.get_user_scoped_async",
+                "fivccliche.modules.agent_configs.services.speeches.utils.get_user_scoped_async",
                 new=AsyncMock(return_value=asr),
             ) as get_asr,
             patch(
-                "fivccliche.modules.agent_configs.tools.get_speech_provider_async",
+                "fivccliche.modules.agent_configs.services.speeches.get_speech_provider_async",
                 new=get_provider,
             ),
         ):

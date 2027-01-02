@@ -31,6 +31,7 @@ false, because compatible gateways reject the `developer` role. Set
 ## Status
 
 - `ISpeechProvider` (DI + `get_speech_provider_async`) plus playground speech types
+- `IUserSpeechProvider` with user-scoped ASR and TTS repositories
 - Fake provider for tests (`FakeSpeechProvider`)
 - DashScope HTTP provider and DashScope SDK realtime provider
 - Function tool `SpeechTranscribe` for `transport=function` wiring
@@ -98,12 +99,41 @@ async with await speech_provider.get_synthesizer(options) as synthesizer:
 Chat voice does not enter the recognizer in the route. Playground enters and
 exits it when the Pipecat pipeline starts and cleans up.
 
+### User speech repositories
+
+Other modules reach stored ASR/TTS configs through `IUserSpeechProvider`
+(`deps.get_user_speech_provider_async()`), implemented by
+[`UserSpeechProviderImpl`](../src/fivccliche/modules/agent_configs/services/speeches.py).
+`ISpeechProvider` stays the vendor adapter used underneath.
+
+```python
+asrs = provider.get_asr_repository(user_uuid=user.uuid)
+recognizer = await asrs.get_recognizer_async("realtime", options)
+recognizers = await asrs.list_recognizers_async(options, skip=0, limit=20)
+```
+
+`get_tts_repository` returns an `IUserTTSRepository` with
+`get_synthesizer_async` and `list_synthesizers_async`. Options are fixed when
+the instance is built, so pass them on lookup. The implementation resolves the
+named `ISpeechProvider` from `model_type` and passes the stored credentials
+itself. Every user, including superusers, sees only their own and global rows.
+
+`model_type` alone decides whether an instance is realtime. `get_*` returns
+`None` when the config is unavailable, raises `RuntimeError` when the
+`ISpeechProvider` is missing, and propagates `SpeechError` when the instance
+cannot be built. `list_*` orders by id and skips configs whose provider is
+missing or that fail to build.
+
 ## Configuration
 
 Default [`services.yml`](../src/fivccliche/settings/services.yml) registers the
-two DashScope providers:
+user speech provider and the two DashScope providers:
 
 ```yaml
+- entries:
+    - interface: fivccliche.services.interfaces.agent_speeches.IUserSpeechProvider
+  class: fivccliche.modules.agent_configs.UserSpeechProviderImpl
+
 - entries:
     - interface: fivccliche.services.interfaces.agent_speeches.ISpeechProvider
       name: dashscope
@@ -117,11 +147,11 @@ two DashScope providers:
 ```
 
 `get_speech_provider_async(name)` looks up a named implementation.
-`SpeechTranscribe` and the ASR probe do **not** use a hard-coded name: they
-load a [`UserASR`](../src/fivccliche/modules/agent_configs/models.py) row
-(`POST /api/configs/asrs/`) and pass `model_type` as `name`. If that row or
-provider is missing, chat voice returns 404 or 503, `SpeechTranscribe` raises
-`ValueError`, and the HTTP probe returns 503.
+The user speech repositories and the ASR probe do **not** use a hard-coded
+name: they load a [`UserASR`](../src/fivccliche/modules/agent_configs/models.py)
+row (`POST /api/configs/asrs/`) and pass `model_type` as `name`. If that row or
+provider is missing, chat voice closes with 4404 or 1013, `SpeechTranscribe`
+raises `ValueError`, and the HTTP probe returns 404 or 503.
 
 `POST /api/configs/asrs/{config_uuid}/probe/` transcribes one clip against that
 config (required `data_b64`, optional `format` / `language` / `hotwords` /
@@ -198,7 +228,8 @@ config, `1003` for a non-realtime config or invalid start frame, `1013` when
 the provider is not mounted, and `1011` for synthesis failure. Errors use
 `{"event":"error","info":{"code":"...","message":"..."}}`.
 
-ASR and TTS credentials are caller-supplied. Production callers load
+ASR and TTS credentials are caller-supplied to `ISpeechProvider`. The user
+speech repositories and probe routes load
 `UserASR` / `UserTTS` rows from the database and pass their values to the
 provider factory:
 
@@ -239,8 +270,13 @@ first-frame JWT `auth`, then a `start` JSON frame (`stt_id` / `tts_id` /
   that end-to-end model and ignore `stt_id` / `tts_id` / local VAD
   (`stt=tts=vad=None`).
 - Otherwise cascade: `stt_id` / `tts_id` resolve as `start` → agent `extra` →
-  `"realtime"`. Both UserASR/UserTTS rows must use
-  `model_type=dashscope_realtime`, with Silero VAD locally.
+  `"realtime"`, with Silero VAD locally. Any `model_type` is accepted; a
+  non-realtime recognizer transcribes each utterance after it ends. Both are
+  loaded through `IUserSpeechProvider`; if it is not registered, setup fails
+  with `provider_unmounted` (1013). A `SpeechError` while building either one
+  fails setup with `invalid_asr` / `invalid_tts` (1003) and logs the cause.
+- After `ready`, a failure while loading user contexts closes with
+  `context_failed` (1011).
 
 The server replies with `{"event":"ready","info":{...}}` (`stt_id`, `tts_id`,
 and input/output format and sample rate; e2e sets `stt_id`/`tts_id` to null),
@@ -257,9 +293,8 @@ a tool config (`transport=function`) whose `functions` point at the dotted path:
 - `fivccliche.modules.agent_configs.tools.SpeechTranscribe`
 
 `SpeechTranscribe` takes `**context` (expects `user_uuid`; optional `asr_id`,
-default `"default"`). It loads that UserASR row, calls
-`get_speech_provider_async(model_type)`, then `get_recognizer` with
-`api_key` / `model` / `base_url`, decodes `data_b64` to `bytes`, and calls
+default `"default"`). It gets a recognizer from `IUserASRRepository`, decodes
+`data_b64` to `bytes`, and calls
 `stream_async`. Arguments: required `data_b64`, optional `audio_format`,
 `language`, `hotwords`, `context`. `hotwords` is mapped to
 `SpeechRecognizeOption.hot_words`. Returns JSON `{ "text", "language" }` from

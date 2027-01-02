@@ -15,7 +15,7 @@ from fivcplayground.tools.types import ToolConfig
 
 from fivccliche.modules.agent_configs import models, utils as methods
 from fivccliche.modules.agent_configs.filters import QuestionFilterSet, UserScopedReadableFilterSet
-from fivccliche.modules.agent_configs.services import (
+from fivccliche.modules.agent_configs.services.configs import (
     UserEmbeddingRepositoryImpl,
     UserLLMRepositoryImpl,
     UserAgentRepositoryImpl,
@@ -117,7 +117,7 @@ async def patch_db_session_context(session: AsyncSession):
         yield session
 
     with patch(
-        "fivccliche.modules.agent_configs.services.get_db_session_context_async",
+        "fivccliche.modules.agent_configs.services.configs.get_db_session_context_async",
         override_ctx,
     ):
         yield
@@ -1487,7 +1487,7 @@ class TestConfigRepositoryUnusedKwargs:
         config = ToolConfig(
             id="kwargs-tool",
             description="kwargs tool",
-            transport="stdio",
+            transport="streamable_http",
         )
         await repo.update_tool_config_async(config, unused_flag=True)
         loaded = await repo.get_tool_config_async("kwargs-tool", unused_flag=True)
@@ -1827,6 +1827,20 @@ class TestToolConfigMethods:
 class TestToolConfigRepository:
     """Test cases for tool config repository."""
 
+    @pytest.mark.parametrize("transport", ["stdio", "function"])
+    async def test_repo_hides_owned_local_tools(self, session: AsyncSession, transport):
+        repo = UserToolRepositoryImpl(user_uuid="user123")
+        owned = ToolConfig(id="owned", description="Owned", transport=transport)
+        shared = ToolConfig(id="shared", description="Shared", transport=transport)
+        with pytest.raises(ValueError, match="global"):
+            await repo.update_tool_config_async(owned)
+        await methods.create_tool_config_async(session, "user123", owned)
+        await methods.create_tool_config_async(session, None, shared)
+
+        assert await repo.get_tool_config_async("owned") is None
+        assert (await repo.get_tool_config_async("shared")).id == "shared"
+        assert [c.id for c in await repo.list_tool_configs_async()] == ["shared"]
+
     async def test_create_tool_config_via_repo(self, session: AsyncSession):
         """Test creating a tool config via repository."""
         repo = UserToolRepositoryImpl(user_uuid="user123")
@@ -1834,7 +1848,7 @@ class TestToolConfigRepository:
         config = ToolConfig(
             id="repo-tool",
             description="Repo tool",
-            transport="stdio",
+            transport="streamable_http",
         )
         await repo.update_tool_config_async(config)
 
@@ -1885,7 +1899,7 @@ class TestToolConfigRepository:
             config = ToolConfig(
                 id=f"repo-tool-list-{i}",
                 description=f"Repo tool list {i}",
-                transport="stdio",
+                transport="streamable_http",
             )
             await methods.create_tool_config_async(session, "user123", config)
 
@@ -1901,7 +1915,7 @@ class TestToolConfigRepository:
         config = ToolConfig(
             id="repo-tool-delete",
             description="Repo tool delete",
-            transport="stdio",
+            transport="streamable_http",
         )
         await methods.create_tool_config_async(session, "user123", config)
 
@@ -1925,7 +1939,7 @@ class TestToolConfigRepository:
         config = ToolConfig(
             id="repo-tool-update-1",
             description="Repo tool update",
-            transport="stdio",
+            transport="streamable_http",
             command="python",
             args=["script.py"],
         )
@@ -1943,7 +1957,7 @@ class TestToolConfigRepository:
         )
         assert retrieved is not None
         assert retrieved.id == "repo-tool-update-1"
-        assert retrieved.transport == "stdio"
+        assert retrieved.transport == "streamable_http"
         assert retrieved.command == "python"
         assert retrieved.args == ["script.py"]
 
@@ -1955,7 +1969,7 @@ class TestToolConfigRepository:
         config_create = ToolConfig(
             id="repo-tool-update-2",
             description="Initial description",
-            transport="stdio",
+            transport="streamable_http",
             command="python",
         )
         await methods.create_tool_config_async(session, "user123", config_create)
@@ -1991,7 +2005,7 @@ class TestToolConfigRepository:
         config = ToolConfig(
             id="repo-tool-update-3",
             description="Test",
-            transport="stdio",
+            transport="streamable_http",
         )
 
         result = await repo.update_tool_config_async(config)
@@ -3910,41 +3924,3 @@ class TestAuditFieldsRegression:
 
         assert retrieved_global.user_uuid is None
         assert retrieved_user.user_uuid == "user123"
-
-
-@pytest.mark.asyncio
-async def test_voice_provider_visibility_after_migration(session: AsyncSession):
-    from fivccliche.modules.agent_configs.models import UserASR, UserTTS
-    from fivccliche.utils import deps
-
-    for model in (UserASR, UserTTS):
-        for config_id, owner in (("own", "user1"), ("global", None), ("other", "user2")):
-            session.add(
-                model(
-                    id=config_id,
-                    user_uuid=owner,
-                    model="voice-" + config_id,
-                    api_key="fixture-only",
-                    model_type="dashscope_realtime",
-                )
-            )
-    await session.commit()
-    provider = await deps.get_config_provider_async()
-    for config_id, visible in (
-        ("own", True),
-        ("global", True),
-        ("other", False),
-        ("missing", False),
-    ):
-        result = await provider.get_voice_settings_async(
-            session, "user1", is_superuser=False, asr_id=config_id, tts_id=config_id
-        )
-        if visible:
-            assert all(
-                config is not None
-                and config.id == config_id
-                and config.model == "voice-" + config_id
-                for config in result
-            )
-        else:
-            assert result == (None, None)

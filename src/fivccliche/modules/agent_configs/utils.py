@@ -1,5 +1,6 @@
 """Shared SQL for user-scoped configs (uuid/id lookup, create/update field mapping)."""
 
+import re
 from datetime import datetime, timezone
 from typing import Any, TypeVar, cast
 
@@ -299,6 +300,7 @@ async def create_agent_config_async(
         system_prompt=config_create.system_prompt,
         response_format=config_create.response_format,
         extra=config_create.extra,
+        context_ids=config_create.context_ids if hasattr(config_create, "context_ids") else None,
         is_frozen=config_create.is_frozen if hasattr(config_create, "is_frozen") else False,
         updated_at=datetime.now(timezone.utc),
         updated_user_uuid=updated_user_uuid,
@@ -329,12 +331,22 @@ async def update_agent_config_async(
         config.response_format = config_update.response_format
     if "extra" in fields_set:
         config.extra = config_update.extra
+    if "context_ids" in fields_set:
+        config.context_ids = config_update.context_ids
     if hasattr(config_update, "is_frozen") and config_update.is_frozen is not None:
         config.is_frozen = config_update.is_frozen
     config.updated_at = datetime.now(timezone.utc)
     config.updated_user_uuid = updated_user_uuid
     session.add(config)
     return config
+
+
+def is_tool_transport_allowed(transport: str, owner_uuid: str | None) -> bool:
+    """Allow transports that run local code only on global (superuser-managed) tools."""
+    return owner_uuid is None or transport in (
+        schemas.UserToolTransport.SSE,
+        schemas.UserToolTransport.STREAMABLE_HTTP,
+    )
 
 
 async def create_tool_config_async(
@@ -384,6 +396,79 @@ async def update_tool_config_async(
         config.url = config_update.url
     if "functions" in fields_set:
         config.functions = config_update.functions
+    if hasattr(config_update, "is_active") and config_update.is_active is not None:
+        config.is_active = config_update.is_active
+    config.updated_at = datetime.now(timezone.utc)
+    config.updated_user_uuid = updated_user_uuid
+    session.add(config)
+    return config
+
+
+_CONTEXT_KEY_RE = re.compile(r"^[_a-z][_a-z0-9]*$")
+# Identity keys that tools trust; user contexts may not override them.
+RESERVED_CONTEXT_KEYS = frozenset({"user_uuid", "chat_uuid"})
+
+
+def validate_user_context_payload(
+    *,
+    context_id: str,
+    functions: list[str] | None,
+    text: str | None,
+) -> None:
+    """Raise ValueError when a context row is not a valid functions xor text payload."""
+    has_functions = functions is not None
+    has_text = text is not None
+    if has_functions == has_text:
+        raise ValueError("user context must set exactly one of functions or text")
+    if has_functions:
+        if not functions:
+            raise ValueError("user context functions must be a non-empty list")
+        if any(not isinstance(path, str) or not path for path in functions):
+            raise ValueError("user context functions must be non-empty strings")
+        return
+    if not isinstance(text, str):
+        raise ValueError("user context text must be a string")
+    if not _CONTEXT_KEY_RE.fullmatch(context_id):
+        raise ValueError("text context id must be a placeholder identifier")
+    if context_id in RESERVED_CONTEXT_KEYS:
+        raise ValueError(f"text context id {context_id} is reserved")
+
+
+async def create_context_config_async(
+    session: AsyncSession,
+    user_uuid: str | None,
+    config_create: schemas.UserContextSchema,
+    updated_user_uuid: str | None = None,
+) -> models.UserContext:
+    """Create a new user context config."""
+    config = models.UserContext(
+        id=config_create.id,
+        user_uuid=user_uuid,
+        description=config_create.description,
+        functions=config_create.functions,
+        text=config_create.text,
+        is_active=config_create.is_active,
+        updated_at=datetime.now(timezone.utc),
+        updated_user_uuid=updated_user_uuid,
+    )
+    session.add(config)
+    return config
+
+
+async def update_context_config_async(
+    session: AsyncSession,
+    config: models.UserContext,
+    config_update: schemas.UserContextSchema,
+    updated_user_uuid: str | None = None,
+) -> models.UserContext:
+    """Update a user context config."""
+    fields_set: set[str] = getattr(config_update, "model_fields_set", set())
+    if "description" in fields_set:
+        config.description = config_update.description
+    if "functions" in fields_set:
+        config.functions = config_update.functions
+    if "text" in fields_set:
+        config.text = config_update.text
     if hasattr(config_update, "is_active") and config_update.is_active is not None:
         config.is_active = config_update.is_active
     config.updated_at = datetime.now(timezone.utc)

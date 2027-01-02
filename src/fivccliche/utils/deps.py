@@ -10,15 +10,12 @@ from fivcglue.interfaces import configs, mutexes
 from sqlalchemy.ext.asyncio.session import AsyncSession
 
 from fivccliche.services.implements import service_site
-from fivccliche.services.interfaces.agent_chats import (
-    IChatContextEnricher,
-    IUserChatProvider,
-    IUserChatRunProvider,
-)
+from fivccliche.services.interfaces.agent_chats import IUserChatProvider, IUserChatRunProvider
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
+from fivccliche.services.interfaces.agent_contexts import IUserContextProvider
 from fivccliche.services.interfaces.agent_images import IImageProvider
 from fivccliche.services.interfaces.agent_memories import IUserMemoryProvider
-from fivccliche.services.interfaces.agent_speeches import ISpeechProvider
+from fivccliche.services.interfaces.agent_speeches import ISpeechProvider, IUserSpeechProvider
 from fivccliche.services.interfaces.auth import IUser, IUserAuthenticator
 from fivccliche.services.interfaces.db import IDatabase
 from fivccliche.services.interfaces.storages import IStorageProvider
@@ -49,16 +46,20 @@ default_config_provider: LazyValue[IUserConfigProvider] = LazyValue(
     lambda: query_component(cast(IComponentSite, service_site), IUserConfigProvider)
 )
 
+default_context_provider: LazyValue[IUserContextProvider | None] = LazyValue(
+    lambda: query_component(cast(IComponentSite, service_site), IUserContextProvider)
+)
+
+default_user_speech_provider: LazyValue[IUserSpeechProvider | None] = LazyValue(
+    lambda: query_component(cast(IComponentSite, service_site), IUserSpeechProvider)
+)
+
 default_chat_provider: LazyValue[IUserChatProvider] = LazyValue(
     lambda: query_component(cast(IComponentSite, service_site), IUserChatProvider)
 )
 
 default_chat_run_provider: LazyValue[IUserChatRunProvider] = LazyValue(
     lambda: query_component(cast(IComponentSite, service_site), IUserChatRunProvider)
-)
-
-default_chat_context_enricher: LazyValue[IChatContextEnricher | None] = LazyValue(
-    lambda: query_component(cast(IComponentSite, service_site), IChatContextEnricher)
 )
 
 default_memory_provider: LazyValue[IUserMemoryProvider | None] = LazyValue(
@@ -277,6 +278,16 @@ async def get_config_provider_async() -> IUserConfigProvider:
     return cast(IUserConfigProvider, default_config_provider())
 
 
+async def get_context_provider_async() -> IUserContextProvider | None:
+    """Return the user context provider, or None if not registered."""
+    return cast("IUserContextProvider | None", default_context_provider())
+
+
+async def get_user_speech_provider_async() -> IUserSpeechProvider | None:
+    """Return the user speech provider, or None if not registered."""
+    return cast("IUserSpeechProvider | None", default_user_speech_provider())
+
+
 async def get_chat_provider_async() -> IUserChatProvider:
     """Get the user chat provider for dependency injection."""
     return cast(IUserChatProvider, default_chat_provider())
@@ -285,11 +296,6 @@ async def get_chat_provider_async() -> IUserChatProvider:
 async def get_chat_run_provider_async() -> IUserChatRunProvider:
     """Get the user chat run provider for dependency injection."""
     return cast(IUserChatRunProvider, default_chat_run_provider())
-
-
-async def get_chat_context_enricher_async() -> IChatContextEnricher | None:
-    """Return the optional chat context enricher, or None if not registered."""
-    return cast("IChatContextEnricher | None", default_chat_context_enricher())
 
 
 async def get_memory_provider_async() -> IUserMemoryProvider | None:

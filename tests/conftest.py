@@ -24,6 +24,7 @@ from fivccliche.modules.agent_chats.models import UserChat, UserChatMessage  # n
 from fivccliche.modules.agent_configs.models import (  # noqa: F401
     UserAgent,
     UserASR,
+    UserContext,
     UserEmbedding,
     UserIGM,
     UserLLM,

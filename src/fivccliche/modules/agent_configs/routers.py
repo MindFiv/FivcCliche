@@ -23,7 +23,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fivccliche.modules.agent_configs import images
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
 from fivccliche.utils import deps, sse
-from fivccliche.utils.prompt_templates import validate_agent_prompt_templates
 from fivccliche.utils.deps import (
     IUser,
     get_authenticated_user_async,
@@ -55,16 +54,6 @@ def _reject_frozen_agent_delete(config, _user) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Agent config is frozen and cannot be deleted",
         )
-
-
-def _validate_agent_prompt_or_422(system_prompt, extra) -> None:
-    try:
-        validate_agent_prompt_templates(system_prompt, extra)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=str(exc),
-        ) from exc
 
 
 def _decode_audio_b64(data_b64: str) -> bytes:
@@ -1108,7 +1097,6 @@ async def create_agent_config_async(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Agent config '{config_create.id}' already exists",
         )
-    _validate_agent_prompt_or_422(config_create.system_prompt, config_create.extra)
     config = await utils.create_agent_config_async(
         session,
         owner_uuid,
@@ -1188,12 +1176,6 @@ async def update_agent_config_async(
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent config not found")
     _reject_frozen_agent_update(config, config_update, user)
-    fields_set: set[str] = getattr(config_update, "model_fields_set", set())
-    next_prompt = (
-        config_update.system_prompt if "system_prompt" in fields_set else config.system_prompt
-    )
-    next_extra = config_update.extra if "extra" in fields_set else config.extra
-    _validate_agent_prompt_or_422(next_prompt, next_extra)
     config = await utils.update_agent_config_async(
         session, config, config_update, updated_user_uuid=user.uuid
     )
@@ -1231,6 +1213,14 @@ async def delete_agent_config_async(
 # ============================================================================
 
 router_tools = APIRouter(prefix="/configs/tools", tags=["tool_configs"])
+
+
+def _reject_disallowed_tool_transport(transport: str, owner_uuid: str | None) -> None:
+    if not utils.is_tool_transport_allowed(transport, owner_uuid):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only superusers can use stdio or function tools",
+        )
 
 
 @router_tools.post(
@@ -1274,6 +1264,7 @@ async def probe_tool_async(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Tool config not found",
         )
+    _reject_disallowed_tool_transport(config.transport, config.user_uuid)
     tool_schema = config.to_schema()
     await session.close()
 
@@ -1299,6 +1290,7 @@ async def create_tool_config_async(
     session: AsyncSession = Depends(get_db_session_async),
 ):
     owner_uuid = None if user.is_superuser else user.uuid
+    _reject_disallowed_tool_transport(config_create.transport, owner_uuid)
     if await utils.config_id_exists_async(session, models.UserTool, config_create.id, owner_uuid):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1382,6 +1374,7 @@ async def update_tool_config_async(
     )
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool config not found")
+    _reject_disallowed_tool_transport(config_update.transport or config.transport, config.user_uuid)
     config = await utils.update_tool_config_async(
         session, config, config_update, updated_user_uuid=user.uuid
     )
@@ -1409,6 +1402,181 @@ async def delete_tool_config_async(
     )
     if not config:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tool config not found")
+    await session.delete(config)
+    await session.commit()
+
+
+# ============================================================================
+# Context Config Endpoints
+# ============================================================================
+
+router_contexts = APIRouter(prefix="/configs/contexts", tags=["context_configs"])
+
+
+@router_contexts.post(
+    "/",
+    summary="Create a new user context config for the authenticated user.",
+    response_model=schemas.UserContextSchema,
+    status_code=status.HTTP_201_CREATED,
+    operation_id="create_context_config",
+)
+async def create_context_config_async(
+    config_create: schemas.UserContextSchema,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    owner_uuid = None if user.is_superuser else user.uuid
+    if await utils.config_id_exists_async(
+        session, models.UserContext, config_create.id, owner_uuid
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Context config '{config_create.id}' already exists",
+        )
+    try:
+        utils.validate_user_context_payload(
+            context_id=config_create.id,
+            functions=config_create.functions,
+            text=config_create.text,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    if config_create.functions is not None and owner_uuid is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only superusers can set context functions",
+        )
+    config = await utils.create_context_config_async(
+        session,
+        owner_uuid,
+        config_create,
+        updated_user_uuid=user.uuid,
+    )
+    await session.commit()
+    await session.refresh(config)
+    return config.to_schema()
+
+
+@router_contexts.get(
+    "/",
+    summary="List all user context configs for the authenticated user.",
+    response_model=PaginatedResponse[schemas.UserContextSchema],
+    operation_id="list_context_configs",
+)
+async def list_context_configs_async(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=1000),
+    is_global: bool | None = Query(None),
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+) -> PaginatedResponse:
+    filters = UserScopedReadableFilterSet(
+        models.UserContext.user_uuid, user.uuid, is_superuser=False
+    )
+    filters.parse(is_global=is_global)
+    configs = await utils.list_user_scoped_async(
+        session, models.UserContext, filters=filters, skip=skip, limit=limit
+    )
+    total = await utils.count_user_scoped_async(session, models.UserContext, filters=filters)
+    return PaginatedResponse(
+        total=total,
+        results=[config.to_schema() for config in configs],
+    )
+
+
+@router_contexts.get(
+    "/{config_uuid}/",
+    summary="Get a user context config by ID for the authenticated user.",
+    response_model=schemas.UserContextSchema,
+    operation_id="get_context_config",
+)
+async def get_context_config_async(
+    config_uuid: str,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    filters = UserScopedReadableFilterSet(
+        models.UserContext.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserContext, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Context config not found"
+        )
+    return config.to_schema()
+
+
+@router_contexts.patch(
+    "/{config_uuid}/",
+    summary="Update a user context config by ID for the authenticated user.",
+    response_model=schemas.UserContextSchema,
+    operation_id="update_context_config",
+)
+async def update_context_config_async(
+    config_uuid: str,
+    config_update: create_partial_model(schemas.UserContextSchema),  # type: ignore[valid-type]
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+):
+    filters = UserScopedEditableFilterSet(
+        models.UserContext.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserContext, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Context config not found"
+        )
+    fields_set: set[str] = getattr(config_update, "model_fields_set", set())
+    try:
+        utils.validate_user_context_payload(
+            context_id=config.id,
+            functions=config_update.functions if "functions" in fields_set else config.functions,
+            text=config_update.text if "text" in fields_set else config.text,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    if config_update.functions is not None and config.user_uuid is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only superusers can set context functions",
+        )
+    config = await utils.update_context_config_async(
+        session, config, config_update, updated_user_uuid=user.uuid
+    )
+    await session.commit()
+    await session.refresh(config)
+    return config.to_schema()
+
+
+@router_contexts.delete(
+    "/{config_uuid}/",
+    summary="Delete a user context config by ID for the authenticated user.",
+    status_code=status.HTTP_204_NO_CONTENT,
+    operation_id="delete_context_config",
+)
+async def delete_context_config_async(
+    config_uuid: str,
+    user: IUser = Depends(get_authenticated_user_async),
+    session: AsyncSession = Depends(get_db_session_async),
+) -> None:
+    filters = UserScopedEditableFilterSet(
+        models.UserContext.user_uuid, user.uuid, is_superuser=user.is_superuser
+    )
+    config = await utils.get_user_scoped_async(
+        session, models.UserContext, filters=filters, config_uuid=config_uuid
+    )
+    if not config:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Context config not found"
+        )
     await session.delete(config)
     await session.commit()
 

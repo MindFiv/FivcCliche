@@ -530,6 +530,11 @@ class UserAgent(SQLModel, table=True):
         sa_type=JSON,
         description="Agent-specific extra options (e.g. pipeline_params).",
     )
+    context_ids: list[str] | None = Field(
+        sa_type=JSON,
+        default=None,
+        description="List of user context config IDs.",
+    )
     user_uuid: str | None = Field(
         default=None,
         foreign_key="user.uuid",
@@ -565,8 +570,70 @@ class UserAgent(SQLModel, table=True):
             system_prompt=self.system_prompt,
             response_format=self.response_format,
             extra=self.extra,
+            context_ids=self.context_ids,
             user_uuid=self.user_uuid,
             is_frozen=self.is_frozen,
+            updated_at=self.updated_at,
+            updated_user_uuid=self.updated_user_uuid,
+        )
+
+
+class UserContext(SQLModel, table=True):
+    """User context configuration model."""
+
+    __tablename__ = "user_context"
+    __table_args__ = (Index("ix_user_context_id_user_uuid", "id", "user_uuid", unique=True),)
+
+    uuid: str = Field(
+        default_factory=lambda: str(uuid4()),
+        primary_key=True,
+        max_length=36,
+        description="Context config UUID.",
+    )
+    id: str = Field(
+        max_length=36,
+        description="Context config ID (unique within user scope).",
+        index=True,
+    )
+    description: str | None = Field(
+        default=None, max_length=1024, description="Context description."
+    )
+    functions: list | None = Field(
+        sa_type=JSON,
+        default=None,
+        description="Import paths for context callables.",
+    )
+    text: str | None = Field(default=None, description="Static context text.")
+    is_active: bool = Field(default=True, description="Whether the context is active")
+    user_uuid: str | None = Field(
+        default=None,
+        foreign_key="user.uuid",
+        description="User ID.",
+    )
+    updated_at: datetime = Field(
+        sa_column=Column(
+            DateTime(timezone=True),
+            server_default=func.now(),
+            default=lambda: datetime.now(timezone.utc),
+            nullable=False,
+        ),
+        description="Last update time.",
+    )
+    updated_user_uuid: str | None = Field(
+        default=None,
+        foreign_key="user.uuid",
+        description="UUID of user who last updated.",
+    )
+
+    def to_schema(self) -> schemas.UserContextSchema:
+        return schemas.UserContextSchema(
+            uuid=self.uuid,
+            id=self.id,
+            description=self.description,
+            functions=self.functions,
+            text=self.text,
+            is_active=self.is_active,
+            user_uuid=self.user_uuid,
             updated_at=self.updated_at,
             updated_user_uuid=self.updated_user_uuid,
         )

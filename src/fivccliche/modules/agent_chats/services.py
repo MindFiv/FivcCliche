@@ -24,12 +24,9 @@ from fivccliche.services.interfaces.agent_chats import (
     UserChatRepository,
 )
 from fivccliche.services.interfaces.agent_configs import IUserConfigProvider
+from fivccliche.services.interfaces.agent_contexts import IUserContextProvider
 from fivccliche.services.interfaces.modules import IModule, IModuleJob
-from fivccliche.utils.chats.context import assemble_chat_run_context_async
-from fivccliche.utils.deps import (
-    get_chat_context_enricher_async,
-    get_db_session_context_async,
-)
+from fivccliche.utils.deps import get_db_session_context_async
 
 from . import routers, utils
 from .filters import ChatFilterSet
@@ -312,8 +309,10 @@ class UserChatRunImpl(IUserChatRun):
         user_uuid: str,
         agent_id: str = "default",
         context: dict | None = None,
+        context_provider: IUserContextProvider | None = None,
     ) -> None:
         self._config_provider = config_provider
+        self._context_provider = context_provider
         self._chat_provider = chat_provider
         self._chat_uuid = chat_uuid
         self._user_uuid = user_uuid
@@ -340,6 +339,11 @@ class UserChatRunImpl(IUserChatRun):
         timeout: timedelta | None = None,
         tool_bridge: Any | None = None,
     ) -> AsyncIterator[tuple[AgentRunEvent, AgentRun]]:
+        context_copy = self._chat_provider.get_chat_context(
+            user_uuid=self._user_uuid,
+            context=self._context,
+            chat_uuid=self._chat_uuid,
+        )
         dependencies = self._dependencies
         if dependencies is None:
             dependencies = self._Dependencies(
@@ -348,19 +352,18 @@ class UserChatRunImpl(IUserChatRun):
                 user_uuid=self._user_uuid,
             )
             self._dependencies = dependencies
-        agent_config = await dependencies.agent_repository.get_agent_config_async(self._agent_id)
-        context_copy = await assemble_chat_run_context_async(
-            chat_provider=self._chat_provider,
-            user_uuid=self._user_uuid,
-            chat_uuid=self._chat_uuid,
-            agent_id=self._agent_id,
-            persisted_context=self._context,
-            system_prompt=None if agent_config is None else agent_config.system_prompt,
-            extra=None if agent_config is None else agent_config.extra,
-            enricher=await get_chat_context_enricher_async(),
-        )
         try:
             async with asyncio.timeout(timeout.total_seconds() if timeout else None):
+                if self._context_provider is not None:
+                    context_repository = self._context_provider.get_context_repository(
+                        user_uuid=self._user_uuid
+                    )
+                    for user_context in await context_repository.list_contexts_async(
+                        agent_id=self._agent_id
+                    ):
+                        context_copy.update(
+                            await user_context(**{**context_copy, "agent_id": self._agent_id})
+                        )
                 agent, agent_tools, agent_skills = await build_chat_collaborators(self)
                 tool_ids: list[str] = []
                 if tool_bridge is not None:
@@ -447,6 +450,7 @@ class UserChatRunProviderImpl(IUserChatRunProvider):
             user_uuid=user_uuid,
             agent_id=agent_id,
             context=context,
+            context_provider=query_component(self.component_site, IUserContextProvider),
         )
 
 
